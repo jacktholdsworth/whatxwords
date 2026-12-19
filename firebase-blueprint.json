@@ -1,0 +1,142 @@
+{
+  "entities": {
+    "FunnySpot": {
+      "title": "Community Funny Spot",
+      "description": "A verified real-world coordinate submitted to the Hall of Funny Spots with its deterministic 6-word comedy (w6f) or 3-word roast (w3f) address.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who submitted this spot.",
+          "maxLength": 128
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Public display label for the submitter (no email or PII).",
+          "maxLength": 60
+        },
+        "profile": {
+          "type": "string",
+          "description": "Comedy profile identifier (w6f or w3f).",
+          "pattern": "^(w6f|w3f)$"
+        },
+        "words": {
+          "type": "string",
+          "description": "Dot-separated deterministic comedy address.",
+          "maxLength": 120,
+          "pattern": "^[a-z]+([.][a-z]+){2,5}$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional user-supplied landmark or place note.",
+          "maxLength": 80
+        },
+        "lat": {
+          "type": "number",
+          "description": "WGS84 latitude (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "WGS84 longitude (-180 to 180)."
+        },
+        "plusCode": {
+          "type": "string",
+          "description": "WGS84 Plus Code precision-11 reference.",
+          "maxLength": 16,
+          "pattern": "^[23456789CFGHJMPQRVWX+]+$"
+        },
+        "upvotedBy": {
+          "type": "array",
+          "description": "Deduplicated list of authenticated peer UIDs who upvoted this spot (max 500)."
+        },
+        "upvoteCount": {
+          "type": "integer",
+          "description": "Synchronized count matching upvotedBy.length."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp of creation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "authorName",
+        "profile",
+        "words",
+        "label",
+        "lat",
+        "lng",
+        "plusCode",
+        "upvotedBy",
+        "upvoteCount",
+        "createdAt"
+      ]
+    },
+    "Bookmark": {
+      "title": "Personal Saved Spot",
+      "description": "A private pinned location saved by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the bookmark owner.",
+          "maxLength": 128
+        },
+        "profile": {
+          "type": "string",
+          "description": "Address profile (w6f, w3f, w5, w5s, or w2g).",
+          "pattern": "^(w6f|w3f|w5|w5s|w2g)$"
+        },
+        "words": {
+          "type": "string",
+          "description": "Dot-separated deterministic address.",
+          "maxLength": 120,
+          "pattern": "^[a-z]+([.][a-z]+){1,5}$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Custom bookmark label.",
+          "maxLength": 80
+        },
+        "lat": {
+          "type": "number",
+          "description": "WGS84 latitude (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "WGS84 longitude (-180 to 180)."
+        },
+        "plusCode": {
+          "type": "string",
+          "description": "WGS84 Plus Code precision-11 reference.",
+          "maxLength": 16,
+          "pattern": "^[23456789CFGHJMPQRVWX+]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Server timestamp of creation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "profile",
+        "words",
+        "label",
+        "lat",
+        "lng",
+        "plusCode",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/funnySpots/{spotId}": {
+      "schema": "FunnySpot",
+      "description": "Community-submitted funny WhatXWords locations readable by authenticated users, editable/deletable by owner, upvoteable once per peer."
+    },
+    "/bookmarks/{bookmarkId}": {
+      "schema": "Bookmark",
+      "description": "Private saved spots strictly scoped to ownerId == request.auth.uid."
+    }
+  }
+}

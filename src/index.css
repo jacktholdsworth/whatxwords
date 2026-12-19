@@ -1,0 +1,144 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --paper: #fbfaf7;
+  --linen: #f2efe9;
+  --hairline: #d8d2c6;
+  --ink: #14191f;
+  --ink-muted: #475569;
+  --pine: #065f46;
+  --ochre: #9a3412;
+  --cobalt: #1e40af;
+  --crimson: #9f1239;
+  --map-ground: #e6eef4;
+  --selection: #fde68a;
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+  background-color: var(--map-ground);
+  color: var(--ink);
+  caret-color: var(--ink);
+}
+
+::selection {
+  background-color: var(--selection);
+  color: var(--ink);
+}
+
+/* Crisp keyboard focus rings across every interactive control */
+:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* Editorial typography progressive enhancements (typeset.md) */
+h1,
+h2,
+h3,
+.text-balance {
+  text-wrap: balance;
+}
+
+p,
+.text-pretty {
+  text-wrap: pretty;
+}
+
+/* Clean cartographic ground surface while map tiles initialize */
+.atlas-grid-bg {
+  background-color: var(--map-ground);
+}
+
+/* Isolated paint containment for floating panels over the map canvas (optimize.md) */
+.atlas-panel-contain {
+  contain: layout style;
+}
+
+/* Tabular numerals for coordinates, Plus Codes, and indices */
+.tabular-mono {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars for dialogs and mode strip */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c7bfb0 transparent;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes atlas-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes atlas-spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(180deg);
+  }
+}
+
+.animate-atlas-enter {
+  animation: atlas-enter 220ms var(--ease-out-expo) both;
+}
+
+.animate-spin-once {
+  animation: atlas-spin-once 320ms var(--ease-out-expo) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-atlas-enter,
+  .animate-spin-once {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Print adaptation (adapt.md): turn any pinned page into a clean B&W portable field card */
+@media print {
+  header,
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body,
+  #root {
+    height: auto !important;
+    background: transparent !important;
+  }
+  main {
+    position: static !important;
+    width: 100% !important;
+    max-width: 480px !important;
+    margin: 24px auto !important;
+  }
+}

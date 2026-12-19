@@ -1,0 +1,16 @@
+.git/
+.gitignore
+.env
+.env.*
+.venv/
+venv/
+__pycache__/
+*.pyc
+node_modules/.cache/
+.cache/
+tests/
+whatfive.py
+build_offline.py
+build_funny_data.py
+.agent/
+.impeccable/

@@ -1,0 +1,195 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection funnySpots (ID: auto-generated) ->
+//     ownerId: string (required, immutable, <= 128),
+//     authorName: string (required, immutable, 1..60, non-PII display handle),
+//     profile: string (required, immutable, 'w6f' | 'w3f'),
+//     words: string (required, immutable, 5..120, lowercase dot-separated),
+//     label: string (required, mutable by owner, <= 80),
+//     lat: number (required, immutable, -90..90),
+//     lng: number (required, immutable, -180..180),
+//     plusCode: string (required, immutable, 8..16),
+//     upvotedBy: list<string> (required, deduplicated peer UIDs, <= 500, [] on create),
+//     upvoteCount: int (required, >= 0, == upvotedBy.size(), 0 on create),
+//     createdAt: timestamp (required, immutable, == request.time on create)
+//   Collection bookmarks (ID: auto-generated) ->
+//     ownerId: string (required, immutable, <= 128),
+//     profile: string (required, immutable, 'w6f' | 'w3f' | 'w5' | 'w5s' | 'w2g'),
+//     words: string (required, immutable, 3..120, lowercase dot-separated),
+//     label: string (required, mutable by owner, <= 80),
+//     lat: number (required, immutable, -90..90),
+//     lng: number (required, immutable, -180..180),
+//     plusCode: string (required, immutable, 8..16),
+//     createdAt: timestamp (required, immutable, == request.time on create)
+//
+// Access Matrix:
+//   funnySpots ->
+//     get, list: authenticated users;
+//     create: authenticated user (ownerId == request.auth.uid, upvoteCount == 0, upvotedBy == []);
+//     update: owner -> ['label'] only; authenticated peer (uid != ownerId) -> ['upvotedBy', 'upvoteCount'] exact +/-1 .toSet() toggle;
+//     delete: owner (resource.data.ownerId == request.auth.uid).
+//   bookmarks ->
+//     get, list: owner only (resource.data.ownerId == request.auth.uid);
+//     create: owner (ownerId == request.auth.uid);
+//     update: owner -> ['label'] only;
+//     delete: owner (resource.data.ownerId == request.auth.uid).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidFunnySpot(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'authorName', 'profile', 'words', 'label',
+          'lat', 'lng', 'plusCode', 'upvotedBy', 'upvoteCount', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'authorName', 'profile', 'words', 'label',
+          'lat', 'lng', 'plusCode', 'upvotedBy', 'upvoteCount', 'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 60
+        && data.profile is string
+        && data.profile in ['w6f', 'w3f']
+        && data.words is string
+        && data.words.size() >= 5
+        && data.words.size() <= 120
+        && data.words.matches('^[a-z]+([.][a-z]+){2,5}$')
+        && data.label is string
+        && data.label.size() <= 80
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.plusCode is string
+        && data.plusCode.size() >= 8
+        && data.plusCode.size() <= 16
+        && data.plusCode.matches('^[23456789CFGHJMPQRVWX+]+$')
+        && data.upvotedBy is list
+        && data.upvotedBy.size() <= 500
+        && data.upvotedBy.toSet().size() == data.upvotedBy.size()
+        && data.upvoteCount is int
+        && data.upvoteCount >= 0
+        && data.upvoteCount == data.upvotedBy.size()
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPeerUpvoteToggle() {
+      return request.auth.uid != resource.data.ownerId
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'authorName', 'profile', 'words', 'label',
+          'lat', 'lng', 'plusCode', 'createdAt'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['upvotedBy', 'upvoteCount'])
+        && (
+          (
+            !(request.auth.uid in resource.data.upvotedBy)
+            && request.resource.data.upvotedBy.size() == resource.data.upvotedBy.size() + 1
+            && request.resource.data.upvotedBy.toSet() == resource.data.upvotedBy.toSet().union([request.auth.uid].toSet())
+            && request.resource.data.upvoteCount == resource.data.upvoteCount + 1
+          )
+          || (
+            (request.auth.uid in resource.data.upvotedBy)
+            && request.resource.data.upvotedBy.size() == resource.data.upvotedBy.size() - 1
+            && request.resource.data.upvotedBy.toSet() == resource.data.upvotedBy.toSet().difference([request.auth.uid].toSet())
+            && request.resource.data.upvoteCount >= 0
+            && request.resource.data.upvoteCount == resource.data.upvoteCount - 1
+          )
+        );
+    }
+
+    function isValidBookmark(data) {
+      return hasRequiredFields(data, [
+          'ownerId', 'profile', 'words', 'label',
+          'lat', 'lng', 'plusCode', 'createdAt'
+        ])
+        && hasOnlyAllowedFields(data, [
+          'ownerId', 'profile', 'words', 'label',
+          'lat', 'lng', 'plusCode', 'createdAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() > 0
+        && data.ownerId.size() <= 128
+        && data.profile is string
+        && data.profile in ['w6f', 'w3f', 'w5', 'w5s', 'w2g']
+        && data.words is string
+        && data.words.size() >= 3
+        && data.words.size() <= 120
+        && data.words.matches('^[a-z]+([.][a-z]+){1,5}$')
+        && data.label is string
+        && data.label.size() <= 80
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.plusCode is string
+        && data.plusCode.size() >= 8
+        && data.plusCode.size() <= 16
+        && data.plusCode.matches('^[23456789CFGHJMPQRVWX+]+$')
+        && data.createdAt is timestamp;
+    }
+
+    match /funnySpots/{spotId} {
+      allow get, list: if isAuthenticated();
+      allow create: if isAuthenticated()
+        && isValidFunnySpot(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.upvotedBy == []
+        && request.resource.data.upvoteCount == 0
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAuthenticated()
+        && isValidFunnySpot(request.resource.data)
+        && (
+          (
+            resource.data.ownerId == request.auth.uid
+            && areImmutableFieldsUnchanged([
+              'ownerId', 'authorName', 'profile', 'words',
+              'lat', 'lng', 'plusCode', 'upvotedBy', 'upvoteCount', 'createdAt'
+            ])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label'])
+          )
+          || isValidPeerUpvoteToggle()
+        );
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /bookmarks/{bookmarkId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isValidBookmark(request.resource.data)
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update: if isAuthenticated()
+        && isValidBookmark(request.resource.data)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged([
+          'ownerId', 'profile', 'words', 'lat', 'lng', 'plusCode', 'createdAt'
+        ])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['label']);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+  }
+}

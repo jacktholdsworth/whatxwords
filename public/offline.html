@@ -1,0 +1,1186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WhatXWords · Offline 2, 3, 5 &amp; 6-Word Location Converter</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --border:#334155; --fg:#f8fafc; --muted:#94a3b8; --accent:#f59e0b; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, sans-serif; background:var(--bg); color:var(--fg); padding:24px 16px; }
+    .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 16px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:18px; }
+    h1 { margin:0 0 6px; font-size:22px; }
+    h2 { margin:0 0 10px; font-size:15px; color:var(--accent); }
+    p { font-size:13px; color:var(--muted); }
+    input, button { font: inherit; font-size:14px; border-radius:8px; padding:10px 12px; border:1px solid var(--border); }
+    input { background:#0b1220; color:var(--fg); width:100%; }
+    button { background:var(--accent); color:#0f172a; font-weight:700; border:none; cursor:pointer; }
+    .row { display:flex; gap:8px; }
+    pre { background:#0b1220; border:1px solid var(--border); border-radius:8px; padding:12px; overflow:auto; font-size:12px; line-height:1.5; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>WhatXWords · Full Offline Converter (All 82.944 Trillion Cells)</h1>
+      <p>Zero network calls. Embedded frozen codecs for <code>w6f</code> (6-word global comedy), <code>w3f</code> (3-word town roast), <code>w5</code> (5-word Reed-Solomon self-healing), <code>w5s</code> (5-word global scenes), and <code>w2g</code> (2-word coarse).</p>
+    </div>
+    <div class="card">
+      <h2>Encode Coordinates (lat, lng) or Plus Code</h2>
+      <div class="row">
+        <input id="enc-in" value="51.505476, -0.075405" placeholder="e.g. 51.505476, -0.075405 or 9C3XGW4F+5RX" />
+        <button id="enc-btn">Encode</button>
+      </div>
+      <pre id="enc-out"></pre>
+    </div>
+    <div class="card">
+      <h2>Decode 2, 3, 5, or 6 Words (or Heal w5 Erasure with <code>?</code>)</h2>
+      <div class="row">
+        <input id="dec-in" value="lumber.?.inlay.mammal.farmland" placeholder="Any 2/3/5/6-word WhatXWords phrase" />
+        <button id="dec-btn">Decode / Heal</button>
+      </div>
+      <pre id="dec-out"></pre>
+    </div>
+  </div>
+  <script>/**
+ * WhatFive — Open-spec 5-word self-healing & global-scene location codecs,
+ * plus WhatTwo feasibility reference codecs.
+ *
+ * Zero runtime dependencies. Works in Node.js (20+) and modern browsers.
+ * Grid: WGS84 Plus Code precision-11 (M = 7,200,000 rows x N = 11,520,000 cols = 82.944T cells).
+ *
+ * Profiles:
+ *   - w5      : Flagship Self-Healing 5-Word Global (Reed-Solomon (5,4) MDS over F_3079).
+ *               100% single-word error detection, 100% single-swap detection,
+ *               100% single-word erasure recovery, <=5-candidate offline mishearing repair.
+ *   - w5s     : 100% Global 5-Word Vivid Scenes (Detail1.Actor.Verb.Detail2.Object).
+ *               Zero population tile bitmap, 100% reordering rejection (d1 < d2 + disjoint roles),
+ *               75% single-word substitution detection via mod-4 weighted checksum.
+ *   - w2g     : WhatTwo Global Coarse reference codec (3,000 x 3,000 grid, ~6.7 km resolution).
+ *   - w2local : WhatTwo Metro-Anchored 3m reference codec (3,079 x 3,079 precision-11 window).
+ */
+
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.WhatFive = factory();
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  const ALPHABET = '23456789CFGHJMPQRVWX';
+  const M = 7200000;
+  const N = 11520000;
+
+  // w5 (Reed-Solomon (5,4) over F_3079)
+  const P = 3079;
+  const S5 = 9216000; // 144,000 * 64
+  const T5 = 9000000; // 112,500 * 80
+  const SALT_W5 = 0x57355253; // "W5RS"
+  // Weights for d0 + 2*d1 + 3*d2 + 4*d3 + 3078*d4 == 0 (mod 3079)
+  const RS_WEIGHTS = [1, 2, 3, 4, 3078];
+  const RS_INV = [1, 1540, 2053, 770, 3078];
+
+  // w5s (100% Global 5-word scenes)
+  const S5S = 576000;
+  const T5S = 144000000;
+  const SALT_W5S = 0x57355343; // "W5SC"
+
+  // w2g (WhatTwo global coarse 3000 x 3000)
+  const W2G_ROWS = 3000;
+  const W2G_COLS = 3000;
+  const SALT_W2G = 0x57324742; // "W2GB"
+
+  // w2local (WhatTwo metro-anchored 3079 x 3079 precision-11 cells)
+  const SALT_W2L = 0x57324c43; // "W2LC"
+
+  // w6f (What6FunnyWords: 100% global 3m 6-word comedy)
+  const SALT_W6F = 0x57364655; // "W6FU"
+
+  // w3f (What3FunnyWords: 100% global ~11km town roast 1800 x 1800)
+  const W3F_ROWS = 1800;
+  const W3F_COLS = 1800;
+  const SALT_W3F = 0x57334655; // "W3FU"
+
+  const EXPECTED_WORDS_SHA256 =
+    'fda6b687e5d3e77b328e3b2e691a73ab3dcf8bd30f4bbce65529f7999e9526c7';
+  const EXPECTED_SCENES_SHA256 =
+    'a3277597ef2878b6c59c9cb705123a9bc3fd43860692251fd938ac09d48b26dd';
+  const EXPECTED_FUNNY_SHA256 =
+    'bacca665e03157286f88f2c9c0db09eb64e0ff15df2ff657388240279706f9ca';
+
+  const mod = (x, m) => ((x % m) + m) % m;
+
+  function mix(u, r, salt) {
+    let x = ((u ^ Math.imul(r, 0x9e3779b1)) ^ salt) >>> 0;
+    x = Math.imul(x ^ (x >>> 16), 0x7feb352d) >>> 0;
+    x = Math.imul(x ^ (x >>> 15), 0x846ca68b) >>> 0;
+    return (x ^ (x >>> 16)) >>> 0;
+  }
+
+  function feistelForward(s, t, S, T, salt) {
+    t = (t + mix(s, 1, salt)) % T;
+    s = (s + mix(t, 2, salt)) % S;
+    t = (t + mix(s, 3, salt)) % T;
+    s = (s + mix(t, 4, salt)) % S;
+    t = (t + mix(s, 5, salt)) % T;
+    return [s, t];
+  }
+
+  function feistelReverse(s, t, S, T, salt) {
+    t = mod(t - mix(s, 5, salt), T);
+    s = mod(s - mix(t, 4, salt), S);
+    t = mod(t - mix(s, 3, salt), T);
+    s = mod(s - mix(t, 2, salt), S);
+    t = mod(t - mix(s, 1, salt), T);
+    return [s, t];
+  }
+
+  function latLngToCell(lat, lng) {
+    if (
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lng) > 180
+    ) {
+      return null;
+    }
+    const rNano = Math.floor(lat * 1e9 + 0.5) + 9e10;
+    const cNano = Math.floor(lng * 1e9 + 0.5) + 18e10;
+    const row = Math.min(M - 1, Math.floor(rNano / 25000));
+    const col = mod(Math.floor(cNano / 31250), N);
+    return { row, col };
+  }
+
+  function cellToPlus(row, col) {
+    let s = ALPHABET[(row % 5) * 4 + (col % 4)];
+    let r = Math.floor(row / 5);
+    let c = Math.floor(col / 4);
+    for (let i = 0; i < 5; i++) {
+      s = ALPHABET[r % 20] + ALPHABET[c % 20] + s;
+      r = Math.floor(r / 20);
+      c = Math.floor(c / 20);
+    }
+    return s.slice(0, 8) + '+' + s.slice(8);
+  }
+
+  function plusToCell(code) {
+    if (typeof code !== 'string') return null;
+    const clean = code.trim().toUpperCase();
+    if (!/^[23456789CFGHJMPQRVWX]{8}\+[23456789CFGHJMPQRVWX]{3}$/.test(clean)) return null;
+    const digits = clean.replace('+', '');
+    let r = 0;
+    let c = 0;
+    for (let i = 0; i < 10; i += 2) {
+      r = r * 20 + ALPHABET.indexOf(digits[i]);
+      c = c * 20 + ALPHABET.indexOf(digits[i + 1]);
+    }
+    const last = ALPHABET.indexOf(digits[10]);
+    r = r * 5 + Math.floor(last / 4);
+    c = c * 4 + (last % 4);
+    if (r >= M || c >= N) return null;
+    return { row: r, col: c };
+  }
+
+  function cellBounds(row, col) {
+    const south = row / 40000 - 90;
+    const west = col / 32000 - 180;
+    const lat = south + 0.5 / 40000;
+    const lng = west + 0.5 / 32000;
+    return {
+      row,
+      col,
+      lat,
+      lng,
+      south,
+      west,
+      north: south + 1 / 40000,
+      east: west + 1 / 32000,
+      plus: cellToPlus(row, col),
+      geoUri: `geo:${lat.toFixed(7)},${lng.toFixed(7)}`,
+    };
+  }
+
+  function haversineKm(lat1, lng1, lat2, lng2) {
+    const R = 6371.0088;
+    const toRad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * toRad;
+    const dLng = (lng2 - lng1) * toRad;
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  // Optimal String Alignment (Damerau-Levenshtein) distance
+  function editDistance(a, b) {
+    const m = a.length;
+    const n = b.length;
+    if (a === b) return 0;
+    if (m === 0) return n;
+    if (n === 0) return m;
+    const d = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+    for (let i = 0; i <= m; i++) d[i][0] = i;
+    for (let j = 0; j <= n; j++) d[0][j] = j;
+    for (let i = 1; i <= m; i++) {
+      for (let j = 1; j <= n; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        let best = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+          best = Math.min(best, d[i - 2][j - 2] + 1);
+        }
+        d[i][j] = best;
+      }
+    }
+    return d[m][n];
+  }
+
+  function soundex(word) {
+    const s = word.toUpperCase().replace(/[^A-Z]/g, '');
+    if (!s) return '';
+    const map = {
+      B: 1, F: 1, P: 1, V: 1,
+      C: 2, G: 2, J: 2, K: 2, Q: 2, S: 2, X: 2, Z: 2,
+      D: 3, T: 3,
+      L: 4,
+      M: 5, N: 5,
+      R: 6,
+    };
+    let out = s[0];
+    let prev = map[s[0]] || 0;
+    for (let i = 1; i < s.length && out.length < 4; i++) {
+      const code = map[s[i]] || 0;
+      if (code && code !== prev) out += code;
+      if (s[i] !== 'H' && s[i] !== 'W') prev = code;
+    }
+    return (out + '000').slice(0, 4);
+  }
+
+  function createCodec(words, scenesData, funnyData) {
+    if (!Array.isArray(words) || words.length !== P) {
+      throw new Error(`Expected ${P} words for WhatXWords w5`);
+    }
+    const wordToId = new Map();
+    for (let i = 0; i < words.length; i++) wordToId.set(words[i], i);
+    if (wordToId.size !== P) throw new Error('Duplicate words in WhatFive wordlist');
+
+    // --- w5s scene tables (optional if scenesData provided) ---
+    let sceneCodec = null;
+    if (scenesData) {
+      const { details, actors, verbs, objects, action, target, pairs } = scenesData;
+      const dMap = new Map(details.map((w, i) => [w, i]));
+      const aMap = new Map(actors.map((w, i) => [w, i]));
+      const vMap = new Map(verbs.map((w, i) => [w, i]));
+      const oMap = new Map(objects.map((w, i) => [w, i]));
+
+      // Precompute allowed object indices per action label
+      const allowedByAction = new Map();
+      const rankByAction = new Map();
+      const targetAllowedSets = new Map();
+      for (const [tClass, acts] of Object.entries(pairs)) {
+        targetAllowedSets.set(tClass, new Set(acts));
+      }
+      const uniqueActions = new Set(Object.values(action));
+      for (const act of uniqueActions) {
+        const list = [];
+        const rMap = new Map();
+        for (let oi = 0; oi < objects.length; oi++) {
+          const tClass = target[objects[oi]];
+          if (targetAllowedSets.get(tClass).has(act)) {
+            rMap.set(oi, list.length);
+            list.push(oi);
+          }
+        }
+        allowedByAction.set(act, list);
+        rankByAction.set(act, rMap);
+      }
+
+      const vOffsets = new Int32Array(verbs.length + 1);
+      for (let vi = 0; vi < verbs.length; vi++) {
+        vOffsets[vi + 1] = vOffsets[vi] + allowedByAction.get(action[verbs[vi]]).length;
+      }
+      const VO_COUNT = vOffsets[verbs.length]; // 696,104
+
+      function unrankVO(voIdx) {
+        // Binary search vOffsets
+        let lo = 0;
+        let hi = verbs.length - 1;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          if (vOffsets[mid] <= voIdx && voIdx < vOffsets[mid + 1]) {
+            const act = action[verbs[mid]];
+            const oi = allowedByAction.get(act)[voIdx - vOffsets[mid]];
+            return [mid, oi];
+          }
+          if (voIdx < vOffsets[mid]) hi = mid - 1;
+          else lo = mid + 1;
+        }
+        return null;
+      }
+
+      function rankVO(vi, oi) {
+        const act = action[verbs[vi]];
+        const rMap = rankByAction.get(act);
+        const rank = rMap.get(oi);
+        if (rank === undefined) return -1;
+        return vOffsets[vi] + rank;
+      }
+
+      function encodeSceneCell(row, col) {
+        const rq = Math.floor(row / 25);
+        const rr = row % 25;
+        const cq = Math.floor(col / 2);
+        const cr = col % 2;
+        let s = rq * 2 + cr;
+        let t = cq * 25 + rr;
+        [s, t] = feistelForward(s, t, S5S, T5S, SALT_W5S);
+
+        // Colexicographic unrank s -> d1 < d2 in [0, details.length)
+        let d2 = Math.floor((1 + Math.sqrt(1 + 8 * s)) / 2);
+        while ((d2 * (d2 - 1)) / 2 > s) d2--;
+        while (((d2 + 1) * d2) / 2 <= s) d2++;
+        const d1 = s - (d2 * (d2 - 1)) / 2;
+
+        const aBase = Math.floor(t / VO_COUNT);
+        const voIdx = t % VO_COUNT;
+        const [v, o] = unrankVO(voIdx);
+        const chk = (d1 + 3 * d2 + v + 3 * o + aBase) & 3;
+        const a = aBase * 4 + chk;
+
+        const phrase = `${details[d1]}.${actors[a]}.${verbs[v]}.${details[d2]}.${objects[o]}`;
+        const bounds = cellBounds(row, col);
+        return {
+          version: 'w5s',
+          words: phrase,
+          tokens: [details[d1], actors[a], verbs[v], details[d2], objects[o]],
+          checksum: chk,
+          ...bounds,
+          fragment: `#w5s/${phrase}/${bounds.plus}`,
+        };
+      }
+
+      function decodeScene(text) {
+        if (typeof text !== 'string') return null;
+        const clean = text.trim().toLowerCase();
+        if (!/^[a-z]+(?:[.\s]+[a-z]+){4}$/.test(clean)) return null;
+        const parts = clean.split(/[.\s]+/);
+        const d1 = dMap.get(parts[0]);
+        const a = aMap.get(parts[1]);
+        const v = vMap.get(parts[2]);
+        const d2 = dMap.get(parts[3]);
+        const o = oMap.get(parts[4]);
+        if (
+          d1 === undefined ||
+          a === undefined ||
+          v === undefined ||
+          d2 === undefined ||
+          o === undefined
+        ) {
+          return null;
+        }
+        // Canonical detail ordering rejects Detail1 <-> Detail2 swaps
+        if (d1 >= d2) return null;
+        const voIdx = rankVO(v, o);
+        if (voIdx < 0) return null;
+
+        const aBase = a >> 2;
+        const chk = a & 3;
+        const expectedChk = (d1 + 3 * d2 + v + 3 * o + aBase) & 3;
+        if (chk !== expectedChk) return null;
+
+        let s = (d2 * (d2 - 1)) / 2 + d1;
+        let t = aBase * VO_COUNT + voIdx;
+        if (s >= S5S || t >= T5S) return null;
+
+        [s, t] = feistelReverse(s, t, S5S, T5S, SALT_W5S);
+        const rq = Math.floor(s / 2);
+        const cr = s % 2;
+        const cq = Math.floor(t / 25);
+        const rr = t % 25;
+        const row = rq * 25 + rr;
+        const col = cq * 2 + cr;
+        if (row >= M || col >= N) return null;
+
+        const phrase = parts.join('.');
+        const bounds = cellBounds(row, col);
+        return {
+          version: 'w5s',
+          words: phrase,
+          tokens: parts,
+          checksum: chk,
+          ...bounds,
+          fragment: `#w5s/${phrase}/${bounds.plus}`,
+        };
+      }
+
+      sceneCodec = {
+        VO_COUNT,
+        encodeSceneCell,
+        encodeScene(lat, lng) {
+          const cell = latLngToCell(lat, lng);
+          return cell ? encodeSceneCell(cell.row, cell.col) : null;
+        },
+        decodeScene,
+        isObjectWord: (w) => oMap.has(w),
+      };
+    }
+
+    // --- w5 (Flagship Self-Healing Reed-Solomon (5,4) over F_3079) ---
+    function encodeCell(row, col) {
+      const rq = Math.floor(row / 64);
+      const rr = row % 64;
+      const cq = Math.floor(col / 80);
+      const cr = col % 80;
+      let s = cq * 64 + rr;
+      let t = rq * 80 + cr;
+      [s, t] = feistelForward(s, t, S5, T5, SALT_W5);
+
+      const d0 = Math.floor(s / P);
+      const d1 = s % P;
+      const d2 = Math.floor(t / P);
+      const d3 = t % P;
+      const d4 = (d0 + 2 * d1 + 3 * d2 + 4 * d3) % P;
+
+      const tokens = [words[d0], words[d1], words[d2], words[d3], words[d4]];
+      const phrase = tokens.join('.');
+      const bounds = cellBounds(row, col);
+      return {
+        version: 'w5',
+        words: phrase,
+        tokens,
+        indices: [d0, d1, d2, d3, d4],
+        parityWord: words[d4],
+        ...bounds,
+        fragment: `#w5/${phrase}/${bounds.plus}`,
+      };
+    }
+
+    function encode(lat, lng) {
+      const cell = latLngToCell(lat, lng);
+      return cell ? encodeCell(cell.row, cell.col) : null;
+    }
+
+    function decodeIndices(ids) {
+      const [d0, d1, d2, d3, d4] = ids;
+      const syndrome = mod(d0 + 2 * d1 + 3 * d2 + 4 * d3 - d4, P);
+      if (syndrome !== 0) return null;
+
+      let s = d0 * P + d1;
+      let t = d2 * P + d3;
+      if (s >= S5 || t >= T5) return null;
+
+      [s, t] = feistelReverse(s, t, S5, T5, SALT_W5);
+      const cq = Math.floor(s / 64);
+      const rr = s % 64;
+      const rq = Math.floor(t / 80);
+      const cr = t % 80;
+      const row = rq * 64 + rr;
+      const col = cq * 80 + cr;
+      if (row >= M || col >= N) return null;
+
+      const tokens = ids.map((i) => words[i]);
+      const phrase = tokens.join('.');
+      const bounds = cellBounds(row, col);
+      return {
+        version: 'w5',
+        words: phrase,
+        tokens,
+        indices: ids.slice(),
+        parityWord: tokens[4],
+        ...bounds,
+        fragment: `#w5/${phrase}/${bounds.plus}`,
+      };
+    }
+
+    function decode(text) {
+      if (typeof text !== 'string') return null;
+      const clean = text.trim().toLowerCase();
+      if (!/^[a-z]+(?:[.\s]+[a-z]+){4}$/.test(clean)) return null;
+      const parts = clean.split(/[.\s]+/);
+      const ids = parts.map((w) => wordToId.get(w));
+      if (ids.includes(undefined)) return null;
+      return decodeIndices(ids);
+    }
+
+    // Solve for missing index k given the other 4 valid word indices
+    function solveErasure(ids, missingIdx) {
+      let sum = 0;
+      for (let i = 0; i < 5; i++) {
+        if (i !== missingIdx) {
+          sum = (sum + RS_WEIGHTS[i] * ids[i]) % P;
+        }
+      }
+      // RS_WEIGHTS[missingIdx] * d_k + sum == 0 (mod P)
+      const recoveredId = mod(-sum * RS_INV[missingIdx], P);
+      const fullIds = ids.slice();
+      fullIds[missingIdx] = recoveredId;
+      const res = decodeIndices(fullIds);
+      if (!res) return null;
+      return {
+        missingIndex: missingIdx,
+        recoveredId,
+        recoveredWord: words[recoveredId],
+        result: res,
+      };
+    }
+
+    /**
+     * Single-word erasure recovery: accepts a 5-token phrase where ONE token is
+     * missing ('?', '*', '_', '___', 'blank', or any unknown/misspelled word).
+     */
+    function recover(text) {
+      if (typeof text !== 'string') return null;
+      const clean = text.trim().toLowerCase();
+      const parts = clean.split(/[.\s]+/).filter(Boolean);
+      if (parts.length !== 5) return null;
+
+      const ids = parts.map((w) => wordToId.get(w));
+      const missing = [];
+      for (let i = 0; i < 5; i++) {
+        if (ids[i] === undefined) missing.push(i);
+      }
+      if (missing.length === 0) {
+        const direct = decodeIndices(ids);
+        return direct ? { status: 'valid', result: direct } : null;
+      }
+      if (missing.length > 1) return null;
+
+      const solved = solveErasure(ids, missing[0]);
+      if (!solved) return null;
+      return {
+        status: 'recovered_erasure',
+        inputWord: parts[missing[0]],
+        ...solved,
+      };
+    }
+
+    /**
+     * Full offline error diagnosis and repair for w5 addresses.
+     * Detects: valid, single-word erasure/typo (auto-healed), word swap, or single-word mishearing.
+     */
+    function diagnose(text, nearLat = null, nearLng = null) {
+      if (typeof text !== 'string') {
+        return { status: 'invalid_format', message: 'Expected a 5-word phrase.' };
+      }
+      const clean = text.trim().toLowerCase();
+      const parts = clean.split(/[.\s]+/).filter(Boolean);
+      if (parts.length !== 5) {
+        return {
+          status: 'invalid_format',
+          message: `Expected 5 words, got ${parts.length}.`,
+        };
+      }
+
+      const ids = parts.map((w) => wordToId.get(w));
+      const unknown = [];
+      for (let i = 0; i < 5; i++) {
+        if (ids[i] === undefined) unknown.push({ index: i, word: parts[i] });
+      }
+
+      if (unknown.length > 1) {
+        return {
+          status: 'too_many_unknowns',
+          unknown,
+          message: `${unknown.length} unknown/erased words; WhatFive MDS can uniquely heal at most 1 erasure.`,
+        };
+      }
+
+      if (unknown.length === 1) {
+        const solved = solveErasure(ids, unknown[0].index);
+        if (!solved) {
+          return {
+            status: 'unassigned_after_recovery',
+            unknown,
+            message: 'Recovered parity landed outside the WGS84 grid bounds (likely 2+ errors).',
+          };
+        }
+        return {
+          status: 'recovered_erasure',
+          inputWord: unknown[0].word,
+          editDist: /^[a-z]+$/.test(unknown[0].word)
+            ? editDistance(unknown[0].word, solved.recoveredWord)
+            : null,
+          ...solved,
+        };
+      }
+
+      // All 5 words are valid dictionary entries
+      const direct = decodeIndices(ids);
+      if (direct) {
+        return { status: 'valid', result: direct };
+      }
+
+      // Check if swapping any 2 words fixes the address
+      const swaps = [];
+      for (let i = 0; i < 5; i++) {
+        for (let j = i + 1; j < 5; j++) {
+          if (ids[i] === ids[j]) continue;
+          const swapped = ids.slice();
+          [swapped[i], swapped[j]] = [swapped[j], swapped[i]];
+          const res = decodeIndices(swapped);
+          if (res) {
+            swaps.push({
+              swappedPair: [i, j],
+              wordsSwapped: [parts[i], parts[j]],
+              result: res,
+              distanceKm:
+                nearLat !== null && nearLng !== null
+                  ? haversineKm(nearLat, nearLng, res.lat, res.lng)
+                  : null,
+            });
+          }
+        }
+      }
+
+      // Enumerate all <= 5 mathematically valid single-word replacements
+      const candidates = [];
+      for (let k = 0; k < 5; k++) {
+        const solved = solveErasure(ids, k);
+        if (solved) {
+          const dist = editDistance(parts[k], solved.recoveredWord);
+          const phoneticMatch = soundex(parts[k]) === soundex(solved.recoveredWord);
+          const geoKm =
+            nearLat !== null && nearLng !== null
+              ? haversineKm(nearLat, nearLng, solved.result.lat, solved.result.lng)
+              : null;
+          // Lower score = better match
+          const score =
+            dist * 10 -
+            (phoneticMatch ? 12 : 0) +
+            (geoKm !== null ? Math.log10(1 + geoKm) * 4 : 0);
+          candidates.push({
+            position: k,
+            inputWord: parts[k],
+            suggestedWord: solved.recoveredWord,
+            editDistance: dist,
+            phoneticMatch,
+            distanceKm: geoKm,
+            score,
+            result: solved.result,
+          });
+        }
+      }
+      candidates.sort((a, b) => a.score - b.score);
+
+      return {
+        status: swaps.length > 0 ? 'swapped_or_misheard' : 'checksum_failed',
+        syndrome: mod(ids[0] + 2 * ids[1] + 3 * ids[2] + 4 * ids[3] - ids[4], P),
+        swaps,
+        candidates,
+      };
+    }
+
+    // --- Funny Comedy Codecs (w6f 6-word global 3m & w3f 3-word global town roast) ---
+    let funnyCodec = null;
+    if (funnyData) {
+      const { adj1, subj, verb, adj2, mod: modList, punch } = funnyData;
+      const mAdj1 = new Map(adj1.map((w, i) => [w, i]));
+      const mSubj = new Map(subj.map((w, i) => [w, i]));
+      const mVerb = new Map(verb.map((w, i) => [w, i]));
+      const mAdj2 = new Map(adj2.map((w, i) => [w, i]));
+      const mMod = new Map(modList.map((w, i) => [w, i]));
+      const mPunch = new Map(punch.map((w, i) => [w, i]));
+
+      const N_SUBJ = subj.length; // 220
+      const N_VERB = verb.length; // 200
+      const N_MOD = modList.length; // 210
+      const N_PUNCH = punch.length; // 210
+
+      function encodeFunnySixCell(row, col) {
+        const rq = Math.floor(row / 64);
+        const rr = row % 64;
+        const cq = Math.floor(col / 80);
+        const cr = col % 80;
+        let s = cq * 64 + rr;
+        let t = rq * 80 + cr;
+        [s, t] = feistelForward(s, t, S5, T5, SALT_W6F);
+
+        const vb = s % N_VERB;
+        const tmp1 = Math.floor(s / N_VERB);
+        const su = tmp1 % N_SUBJ;
+        const a1 = Math.floor(tmp1 / N_SUBJ);
+
+        const pu = t % N_PUNCH;
+        const tmp2 = Math.floor(t / N_PUNCH);
+        const md = tmp2 % N_MOD;
+        const a2 = Math.floor(tmp2 / N_MOD);
+
+        const tokens = [adj1[a1], subj[su], verb[vb], adj2[a2], modList[md], punch[pu]];
+        const phrase = tokens.join('.');
+        const bounds = cellBounds(row, col);
+        return {
+          version: 'w6f',
+          words: phrase,
+          tokens,
+          ...bounds,
+          fragment: `#w6f/${phrase}/${bounds.plus}`,
+        };
+      }
+
+      function decodeFunnySix(text) {
+        if (typeof text !== 'string') return null;
+        const clean = text.trim().toLowerCase();
+        if (!/^[a-z]+(?:[.\s]+[a-z]+){5}$/.test(clean)) return null;
+        const parts = clean.split(/[.\s]+/);
+        const a1 = mAdj1.get(parts[0]);
+        const su = mSubj.get(parts[1]);
+        const vb = mVerb.get(parts[2]);
+        const a2 = mAdj2.get(parts[3]);
+        const md = mMod.get(parts[4]);
+        const pu = mPunch.get(parts[5]);
+        if (
+          a1 === undefined ||
+          su === undefined ||
+          vb === undefined ||
+          a2 === undefined ||
+          md === undefined ||
+          pu === undefined
+        ) {
+          return null;
+        }
+        let s = (a1 * N_SUBJ + su) * N_VERB + vb;
+        let t = (a2 * N_MOD + md) * N_PUNCH + pu;
+        if (s >= S5 || t >= T5) return null;
+        [s, t] = feistelReverse(s, t, S5, T5, SALT_W6F);
+        const cq = Math.floor(s / 64);
+        const rr = s % 64;
+        const rq = Math.floor(t / 80);
+        const cr = t % 80;
+        const row = rq * 64 + rr;
+        const col = cq * 80 + cr;
+        if (row >= M || col >= N) return null;
+        const phrase = parts.join('.');
+        const bounds = cellBounds(row, col);
+        return {
+          version: 'w6f',
+          words: phrase,
+          tokens: parts,
+          ...bounds,
+          fragment: `#w6f/${phrase}/${bounds.plus}`,
+        };
+      }
+
+      function encodeFunnyThree(lat, lng) {
+        if (
+          typeof lat !== 'number' ||
+          typeof lng !== 'number' ||
+          !Number.isFinite(lat) ||
+          !Number.isFinite(lng) ||
+          Math.abs(lat) > 90 ||
+          Math.abs(lng) > 180
+        ) {
+          return null;
+        }
+        const row = Math.min(W3F_ROWS - 1, Math.floor(((lat + 90) / 180) * W3F_ROWS));
+        const col = mod(Math.floor(((lng + 180) / 360) * W3F_COLS), W3F_COLS);
+        const [sr, sc] = feistelForward(row, col, W3F_ROWS, W3F_COLS, SALT_W3F);
+        const idx = sr * W3F_COLS + sc;
+        const a = Math.floor(idx / 22500);
+        const b = Math.floor(idx / 150) % 150;
+        const c = idx % 150;
+        const tokens = [adj1[a], subj[b], punch[c]];
+        const phrase = tokens.join('.');
+        const south = (row / W3F_ROWS) * 180 - 90;
+        const west = (col / W3F_COLS) * 360 - 180;
+        const north = ((row + 1) / W3F_ROWS) * 180 - 90;
+        const east = ((col + 1) / W3F_COLS) * 360 - 180;
+        const cLat = (south + north) / 2;
+        const cLng = (west + east) / 2;
+        const heightKm = (180 / W3F_ROWS) * 111.32;
+        const widthKm = (360 / W3F_COLS) * 111.32 * Math.cos((cLat * Math.PI) / 180);
+        return {
+          version: 'w3f',
+          words: phrase,
+          tokens,
+          row,
+          col,
+          lat: cLat,
+          lng: cLng,
+          south,
+          west,
+          north,
+          east,
+          cellHeightKm: Number(heightKm.toFixed(1)),
+          cellWidthKm: Number(widthKm.toFixed(1)),
+          fragment: `#w3f/${phrase}`,
+        };
+      }
+
+      function decodeFunnyThree(text) {
+        if (typeof text !== 'string') return null;
+        const clean = text.trim().toLowerCase();
+        if (!/^[a-z]+(?:[.\s]+[a-z]+){2}$/.test(clean)) return null;
+        const parts = clean.split(/[.\s]+/);
+        const a = mAdj1.get(parts[0]);
+        const b = mSubj.get(parts[1]);
+        const c = mPunch.get(parts[2]);
+        if (a === undefined || b === undefined || c === undefined || a >= 150 || b >= 150 || c >= 150) {
+          return null;
+        }
+        const idx = a * 22500 + b * 150 + c;
+        if (idx >= W3F_ROWS * W3F_COLS) return null;
+        const sr = Math.floor(idx / W3F_COLS);
+        const sc = idx % W3F_COLS;
+        const [row, col] = feistelReverse(sr, sc, W3F_ROWS, W3F_COLS, SALT_W3F);
+        const south = (row / W3F_ROWS) * 180 - 90;
+        const west = (col / W3F_COLS) * 360 - 180;
+        const north = ((row + 1) / W3F_ROWS) * 180 - 90;
+        const east = ((col + 1) / W3F_COLS) * 360 - 180;
+        const cLat = (south + north) / 2;
+        const cLng = (west + east) / 2;
+        return {
+          version: 'w3f',
+          words: parts.join('.'),
+          tokens: parts,
+          row,
+          col,
+          lat: cLat,
+          lng: cLng,
+          south,
+          west,
+          north,
+          east,
+          fragment: `#w3f/${parts.join('.')}`,
+        };
+      }
+
+      funnyCodec = {
+        encodeFunnySix(lat, lng) {
+          const cell = latLngToCell(lat, lng);
+          return cell ? encodeFunnySixCell(cell.row, cell.col) : null;
+        },
+        decodeFunnySix,
+        encodeFunnyThree,
+        decodeFunnyThree,
+      };
+    }
+
+    function decodeAny(text) {
+      if (typeof text !== 'string') return null;
+      const clean = text.trim().toLowerCase();
+      if (!/^[a-z]+(?:[.\s]+[a-z]+){1,5}$/.test(clean)) return null;
+      const parts = clean.split(/[.\s]+/);
+      if (parts.length === 6) {
+        return funnyCodec ? funnyCodec.decodeFunnySix(clean) : null;
+      }
+      if (parts.length === 5) {
+        if (sceneCodec && sceneCodec.isObjectWord(parts[4])) {
+          return sceneCodec.decodeScene(clean);
+        }
+        return decode(clean);
+      }
+      if (parts.length === 3) {
+        return funnyCodec ? funnyCodec.decodeFunnyThree(clean) : null;
+      }
+      if (parts.length === 2) {
+        return decodeTwoGlobal(clean);
+      }
+      return null;
+    }
+
+    function readFragment(fragment) {
+      if (typeof fragment !== 'string') return null;
+      const trimmed = fragment.trim();
+      const mPlus = trimmed.match(
+        /^#?(w5s?|w6f)\/([a-z]+(?:\.[a-z]+){4,5})\/([23456789cfghjmpqrvwx]{8}\+[23456789cfghjmpqrvwx]{3})$/i
+      );
+      if (mPlus) {
+        const [, ver, phrase, plus] = mPlus;
+        const version = ver.toLowerCase();
+        const res =
+          version === 'w6f'
+            ? funnyCodec
+              ? funnyCodec.decodeFunnySix(phrase)
+              : null
+            : version === 'w5s'
+            ? sceneCodec
+              ? sceneCodec.decodeScene(phrase)
+              : null
+            : decode(phrase);
+        if (!res || res.version !== version || res.plus !== plus.toUpperCase()) return null;
+        return { ...res, checked: true };
+      }
+      const mCoarse = trimmed.match(/^#?(w3f|w2g)\/([a-z]+(?:\.[a-z]+){1,2})$/i);
+      if (mCoarse) {
+        const [, ver, phrase] = mCoarse;
+        const version = ver.toLowerCase();
+        const res =
+          version === 'w3f'
+            ? funnyCodec
+              ? funnyCodec.decodeFunnyThree(phrase)
+              : null
+            : decodeTwoGlobal(phrase);
+        if (!res || res.version !== version) return null;
+        return { ...res, checked: true };
+      }
+      return null;
+    }
+
+    // --- WhatTwo Reference Codecs ---
+    function encodeTwoGlobal(lat, lng) {
+      if (
+        typeof lat !== 'number' ||
+        typeof lng !== 'number' ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lng) > 180
+      ) {
+        return null;
+      }
+      const row = Math.min(W2G_ROWS - 1, Math.floor(((lat + 90) / 180) * W2G_ROWS));
+      const col = mod(Math.floor(((lng + 180) / 360) * W2G_COLS), W2G_COLS);
+      const [s, t] = feistelForward(row, col, W2G_ROWS, W2G_COLS, SALT_W2G);
+      const south = (row / W2G_ROWS) * 180 - 90;
+      const west = (col / W2G_COLS) * 360 - 180;
+      const north = ((row + 1) / W2G_ROWS) * 180 - 90;
+      const east = ((col + 1) / W2G_COLS) * 360 - 180;
+      const cLat = (south + north) / 2;
+      const cLng = (west + east) / 2;
+      const heightKm = 180 / W2G_ROWS * 111.32;
+      const widthKm = (360 / W2G_COLS) * 111.32 * Math.cos((cLat * Math.PI) / 180);
+      return {
+        version: 'w2g',
+        words: `${words[s]}.${words[t]}`,
+        tokens: [words[s], words[t]],
+        row,
+        col,
+        lat: cLat,
+        lng: cLng,
+        south,
+        west,
+        north,
+        east,
+        cellHeightKm: Number(heightKm.toFixed(2)),
+        cellWidthKm: Number(widthKm.toFixed(2)),
+        fragment: `#w2g/${words[s]}.${words[t]}`,
+      };
+    }
+
+    function decodeTwoGlobal(text) {
+      if (typeof text !== 'string') return null;
+      const clean = text.trim().toLowerCase();
+      if (!/^[a-z]+[.\s]+[a-z]+$/.test(clean)) return null;
+      const parts = clean.split(/[.\s]+/);
+      const s = wordToId.get(parts[0]);
+      const t = wordToId.get(parts[1]);
+      if (s === undefined || t === undefined || s >= W2G_ROWS || t >= W2G_COLS) return null;
+      const [row, col] = feistelReverse(s, t, W2G_ROWS, W2G_COLS, SALT_W2G);
+      const south = (row / W2G_ROWS) * 180 - 90;
+      const west = (col / W2G_COLS) * 360 - 180;
+      const north = ((row + 1) / W2G_ROWS) * 180 - 90;
+      const east = ((col + 1) / W2G_COLS) * 360 - 180;
+      const cLat = (south + north) / 2;
+      const cLng = (west + east) / 2;
+      return {
+        version: 'w2g',
+        words: `${parts[0]}.${parts[1]}`,
+        tokens: parts,
+        row,
+        col,
+        lat: cLat,
+        lng: cLng,
+        south,
+        west,
+        north,
+        east,
+        fragment: `#w2g/${parts[0]}.${parts[1]}`,
+      };
+    }
+
+    function encodeTwoLocal(lat, lng, anchorLat, anchorLng) {
+      const targetCell = latLngToCell(lat, lng);
+      const anchorCell = latLngToCell(anchorLat, anchorLng);
+      if (!targetCell || !anchorCell) return null;
+      const half = Math.floor(P / 2); // 1539
+      const dRow = targetCell.row - (anchorCell.row - half);
+      let dCol = targetCell.col - (anchorCell.col - half);
+      // Handle antimeridian wrap
+      if (dCol < -N / 2) dCol += N;
+      if (dCol > N / 2) dCol -= N;
+      if (dRow < 0 || dRow >= P || dCol < 0 || dCol >= P) return null;
+      const [s, t] = feistelForward(dRow, dCol, P, P, SALT_W2L);
+      const bounds = cellBounds(targetCell.row, targetCell.col);
+      return {
+        version: 'w2local',
+        words: `${words[s]}.${words[t]}`,
+        tokens: [words[s], words[t]],
+        anchorLat,
+        anchorLng,
+        ...bounds,
+      };
+    }
+
+    function decodeTwoLocal(text, anchorLat, anchorLng) {
+      const anchorCell = latLngToCell(anchorLat, anchorLng);
+      if (!anchorCell || typeof text !== 'string') return null;
+      const clean = text.trim().toLowerCase();
+      if (!/^[a-z]+[.\s]+[a-z]+$/.test(clean)) return null;
+      const parts = clean.split(/[.\s]+/);
+      const s = wordToId.get(parts[0]);
+      const t = wordToId.get(parts[1]);
+      if (s === undefined || t === undefined) return null;
+      const [dRow, dCol] = feistelReverse(s, t, P, P, SALT_W2L);
+      const half = Math.floor(P / 2);
+      const row = anchorCell.row - half + dRow;
+      const col = mod(anchorCell.col - half + dCol, N);
+      if (row < 0 || row >= M) return null;
+      const bounds = cellBounds(row, col);
+      return {
+        version: 'w2local',
+        words: `${parts[0]}.${parts[1]}`,
+        tokens: parts,
+        anchorLat,
+        anchorLng,
+        ...bounds,
+      };
+    }
+
+    return {
+      P,
+      M,
+      N,
+      S5,
+      T5,
+      words,
+      encode,
+      decode,
+      recover,
+      diagnose,
+      encodeScene: sceneCodec ? sceneCodec.encodeScene : null,
+      decodeScene: sceneCodec ? sceneCodec.decodeScene : null,
+      encodeFunnySix: funnyCodec ? funnyCodec.encodeFunnySix : null,
+      decodeFunnySix: funnyCodec ? funnyCodec.decodeFunnySix : null,
+      encodeFunnyThree: funnyCodec ? funnyCodec.encodeFunnyThree : null,
+      decodeFunnyThree: funnyCodec ? funnyCodec.decodeFunnyThree : null,
+      decodeAny,
+      readFragment,
+      fromPlus(code) {
+        const cell = plusToCell(code);
+        return cell ? encodeCell(cell.row, cell.col) : null;
+      },
+      encodeTwoGlobal,
+      decodeTwoGlobal,
+      encodeTwoLocal,
+      decodeTwoLocal,
+      editDistance,
+      soundex,
+      haversineKm,
+    };
+  }
+
+  function whatTwoFeasibility(cellMeters, vocabSize, areaKm2 = 510065622) {
+    const areaM2 = areaKm2 * 1e6;
+    const cellsNeeded = Math.ceil(areaM2 / (cellMeters * cellMeters));
+    const minVocabFor2Words = Math.ceil(Math.sqrt(cellsNeeded));
+    const capacityWithVocab = vocabSize * vocabSize;
+    const achievedCellMeters = Math.sqrt(areaM2 / capacityWithVocab);
+    const localWindowKm = (vocabSize * cellMeters) / 1000;
+    return {
+      areaKm2,
+      cellMeters,
+      cellsNeeded,
+      minVocabFor2Words,
+      vocabSize,
+      capacityWithVocab,
+      feasible: capacityWithVocab >= cellsNeeded,
+      shortfallFactor: capacityWithVocab < cellsNeeded ? cellsNeeded / capacityWithVocab : 1,
+      achievedCellMeters,
+      localWindowKm,
+    };
+  }
+
+  // Node.js convenience loader with SHA-256 integrity checks
+  function loadDefault() {
+    if (typeof require !== 'function') {
+      throw new Error('loadDefault() is only available in Node.js; use createCodec(words, scenes, funny)');
+    }
+    const fs = require('fs');
+    const path = require('path');
+    const crypto = require('crypto');
+    const base = __dirname;
+    const wordsBuf = fs.readFileSync(path.join(base, 'data', 'whatfive-words.txt'));
+    const wHash = crypto.createHash('sha256').update(wordsBuf).digest('hex');
+    if (wHash !== EXPECTED_WORDS_SHA256) {
+      throw new Error(`whatfive-words.txt SHA-256 mismatch: ${wHash}`);
+    }
+    const scenesBuf = fs.readFileSync(path.join(base, 'data', 'whatfive-scenes.json'));
+    const sHash = crypto.createHash('sha256').update(scenesBuf).digest('hex');
+    if (sHash !== EXPECTED_SCENES_SHA256) {
+      throw new Error(`whatfive-scenes.json SHA-256 mismatch: ${sHash}`);
+    }
+    const funnyBuf = fs.readFileSync(path.join(base, 'data', 'whatx-funny.json'));
+    const fHash = crypto.createHash('sha256').update(funnyBuf).digest('hex');
+    if (fHash !== EXPECTED_FUNNY_SHA256) {
+      throw new Error(`whatx-funny.json SHA-256 mismatch: ${fHash}`);
+    }
+    const words = wordsBuf.toString('utf8').trimEnd().split('\n');
+    const scenes = JSON.parse(scenesBuf.toString('utf8'));
+    const funny = JSON.parse(funnyBuf.toString('utf8'));
+    return createCodec(words, scenes, funny);
+  }
+
+  return {
+    createCodec,
+    loadDefault,
+    whatTwoFeasibility,
+    cellToPlus,
+    plusToCell,
+    latLngToCell,
+    EXPECTED_WORDS_SHA256,
+    EXPECTED_SCENES_SHA256,
+    EXPECTED_FUNNY_SHA256,
+  };
+});
+</script>
+  <script>
+    const WORDS = ["aardvark","abacus","ablaze","abode","abyss","accept","account","acetone","acorn","acre","acrobat","acrylic","active","actor","actress","acts","adapter","add","address","adjust","admiral","adobe","advisor","aerial","aerosol","agency","agent","air","airboat","airfare","airfield","airline","airman","airport","airship","airway","aisle","album","alcove","alfalfa","algae","aliens","alley","allies","almanac","almond","aloe","alpine","altar","alumni","amber","ambush","amoeba","amulet","analyst","anchor","anchovy","android","angel","angles","animal","anime","anklet","annex","ant","antacid","anteater","antenna","anthem","anthill","antler","anvil","apache","apart","apex","apparel","appear","applaud","apple","apricot","apron","aqueduct","arcade","arch","archer","archway","arena","arm","armband","armoire","armor","armored","armrest","aroma","arrival","arrive","article","artist","artwork","ash","asphalt","assembly","assets","athlete","atlas","atom","atrium","attach","attend","attic","attire","attorney","auction","audio","august","auntie","aurora","author","auto","autumn","avenue","awake","award","awning","axes","axle","backdoor","backseat","backup","badge","bag","bagel","baggage","bagged","baggie","bagpipe","bailiff","bait","baker","baking","balcony","ball","ballad","balloon","ballot","ballroom","bamboo","banana","bandage","banging","banjo","bank","banner","banquet","barbell","barber","barley","barman","barn","barnyard","barrack","barrel","barrier","baseman","bases","basin","basket","batboy","bath","bathtub","baton","battery","batting","bayou","bazaar","beach","beacon","beaded","bear","beauty","beaver","bed","bedrock","bedroom","bedside","beehive","beeper","bees","beetle","beige","bellboy","bellhop","bellman","below","belt","beret","beverage","biceps","bicycle","biggest","bike","billing","billion","binder","binding","bingo","birch","bird","birdie","birdseed","biscuit","bison","bisque","bistro","blanket","blaster","blazer","blazing","blend","blender","blimp","blink","blinking","blob","blocked","bloke","bloom","blossom","blouse","blowfish","blubber","blunt","blur","blurry","board","boat","boating","boatman","bobcat","bobsled","bogey","boiler","bologna","boned","bonfire","bonnet","bonsai","bonus","boogie","book","bookcase","booklet","boots","borax","border","borough","borrow","bottle","bought","boulder","bouncer","bouquet","bovine","bowl","bowling","box","boxcar","boxer","boxing","bracelet","braces","bracket","braid","braided","brake","brass","brazil","bread","breaker","breath","breeze","brewer","briar","brick","bridal","bridge","brigade","bright","brim","brisket","broil","broken","bronco","bronze","brooch","broth","brow","brownie","browser","brunch","brush","bubble","bucket","buckle","buddy","budget","buffalo","buffet","buggy","build","builder","building","bulb","bulldog","bullpen","bumper","bumping","bumpy","bundle","bungalow","bungee","bunker","bunny","buoy","bureau","burger","burlap","burr","burrito","burst","bus","busboy","bushel","bushy","busload","butane","butter","button","buyer","buzzard","buzzer","bypass","cabana","cabbage","cabbie","cabin","cabinet","caboose","cache","cacti","cactus","caddie","cadet","cadmium","caged","calcium","calendar","calf","calico","calves","camel","camera","camper","camping","campsite","campus","canal","canary","candy","canine","canoe","canopy","canteen","canvas","canyon","capes","capital","capsule","captain","caption","capture","car","caramel","carat","caravan","cargo","caribou","carnival","carol","carpet","carpool","carport","carried","cartel","carton","carver","carving","cascade","cashew","cashier","cashmere","casing","cast","castle","catalog","catcher","caterer","catfish","catnip","catwalk","caught","cauldron","caulk","cavalry","cave","caveman","caviar","cedar","ceiling","celery","cell","cellar","cellist","cement","census","center","cereal","chained","chair","chalice","chalk","chamber","channel","chapel","chaplain","chapter","charger","chariot","chart","chase","chateau","check","cheddar","cheering","cheese","cheetah","chemist","chemo","cherry","cherub","chess","chevron","chicken","chief","chili","chimney","chimp","china","chipped","chips","chisel","chop","choppers","chore","chorus","chowder","chrome","chuckle","chum","chunk","churn","chute","cider","cinema","cipher","circle","circuit","circular","circus","citadel","citizen","citrus","city","claim","clang","clasp","classes","clawed","clay","cleaner","cleaning","clear","clench","clergy","cleric","clerk","clicker","client","cliff","climate","climb","climber","clip","clock","clog","closet","cloth","cloud","club","clump","cluster","coal","coastal","coated","cobalt","cobbler","cobra","cobweb","cocoa","coconut","cocoon","coffee","coin","coleslaw","collect","college","collie","cologne","colonel","colony","color","colored","colt","column","comb","combed","combine","comedy","comet","comfy","comics","comma","comment","commute","company","compass","compost","computer","comrade","concert","condo","conduit","cone","console","contact","contents","contest","convent","convoy","cookie","cooking","coolant","cooler","copied","copilot","copper","copy","cord","corduroy","corncob","corner","corona","corral","corsage","cortex","cosmos","costume","cottage","cotton","couch","cougar","counter","county","couple","coupon","courier","course","cousin","cover","covered","covering","cow","cowbell","cowboy","cowgirl","coyote","crab","cracked","cracking","cradle","cramp","crane","crater","crawl","crawler","crayon","creaky","cream","creamer","creek","crepe","crevice","crew","crewman","cricket","crier","crimson","crisp","critic","critter","croak","crochet","crooked","croquet","crossbow","crossed","crouton","crowbar","crowded","crown","cruise","crumb","crushed","crust","crutch","cry","crying","crystal","cubicle","cuckoo","cuff","cuisine","cumin","cup","cupcake","cupid","curator","curb","curler","curling","currency","current","curry","cursor","curtain","curtsy","curve","cushion","cuss","custody","cutlery","cutoff","cutout","cutting","cycle","cycling","cyclist","cyclone","cymbals","daggers","daisy","damages","damsel","dance","dancing","darkroom","darts","data","day","daytime","dealer","dealt","dean","debate","debit","debris","decade","decaf","decimal","decoy","deer","defeat","degree","delete","deli","deliver","delta","demos","denim","dense","denture","deposit","depot","depth","deputy","derby","desert","design","designer","desk","desktop","detour","deuce","device","dew","diagram","dial","dialing","diamond","diary","diesel","digest","digger","digging","digit","digital","digs","dime","dimple","diner","dinghy","dip","diploma","dipping","dirt","disarm","disc","discuss","disguise","display","dispose","diva","divers","divided","dodger","dog","doggy","doghouse","dogwood","doily","doll","dollar","dollop","dolphin","domain","domino","donut","door","doorman","doorway","dorm","dorsal","dotted","double","dough","dove","downhill","dowry","dozen","drag","dragged","dragon","drapery","drawer","drawing","dress","dresser","drift","driller","drilling","drink","drive","driving","drizzle","drone","drop","droplet","drought","drum","drummer","drumming","dryer","drywall","duchess","duck","dude","duffel","dugout","dungeon","duo","duplex","dust","dustbin","duster","dusting","eagle","earmuff","earner","earnings","earring","earth","eastern","eaten","eatery","eating","ebony","echo","eclipse","edge","edible","editing","edition","editor","effigy","egg","eggnog","eggshell","eject","elbow","elderly","eldest","element","elixir","elk","elves","embassy","emblem","embrace","emcee","emerald","emperor","employee","empty","emu","enamel","end","energy","engine","entrance","entree","entry","envoy","enzyme","episode","equator","eraser","erosion","errand","erupt","escape","escargot","essay","estate","etching","ethanol","ether","eulogy","euro","evening","exam","example","exhale","exhibit","exit","expand","explorer","expo","expose","extend","extract","eye","eyeball","eyebrow","eyelash","eyelid","eyewear","fabric","face","facial","factory","faculty","faded","falcon","fallen","falling","family","fan","farmer","farmland","fashion","fasten","faucet","feature","fedora","fee","feeding","feline","fellow","femur","fence","fencing","fender","fern","ferret","ferry","fetal","fetch","feud","fiancee","fiber","fiddle","field","fielder","fiery","fiesta","fig","figure","filament","filet","filing","filled","film","filter","filthy","finance","firefly","fireman","firework","fish","fisher","fishing","flag","flagman","flail","flame","flannel","flapjack","flares","flask","flatbed","flatten","flavor","flea","fleece","fleet","flight","flint","float","floater","flooded","floor","floppy","floral","florist","floss","flow","flower","fluff","fluid","flung","fluoride","flush","flute","fly","flyer","flying","flytrap","foam","folder","foliage","folks","fondue","font","food","footage","footing","footman","footpath","forearm","forest","forge","fork","formed","formula","fortune","forum","fossil","founder","foxhole","fragment","framed","framing","freeway","freezer","freight","fried","fringe","frog","frost","frosted","frosting","frozen","fruit","fudge","fuel","fuller","funding","funds","fungi","fungus","fur","furnace","furnish","fuse","fusion","futon","fuzz","gadget","gaggle","gala","galaxy","gallery","gallon","gamble","gamer","gaming","gamma","garage","garb","garden","garland","garlic","garment","garnet","garnish","gas","gaslight","gate","gateway","gator","gauze","gazebo","gazelle","gazette","gearbox","gecko","gel","gelatin","gene","genius","gents","gerbil","geyser","giant","gift","gills","ginseng","giraffe","girdle","gizmo","gizzard","glacier","glance","glass","glaze","glider","glitter","global","glossary","glove","glowing","glucose","glue","gluten","gnat","gnome","goalie","goatee","goblet","goblin","goggles","gold","golden","golfer","golfing","gondola","gooey","goose","gopher","gorilla","gospel","gossip","gourd","grail","gram","grammar","granddad","grandma","granite","granny","granola","grape","grasp","grassy","gravel","gravy","grease","green","greeting","gremlin","grey","grid","griffin","grill","grilled","grime","grinder","gristle","grits","groan","grocery","groomer","groove","ground","group","groupie","grower","growl","grub","gruel","grunt","guard","guava","guest","guide","guinea","guitar","gulf","gully","gumbo","gurgle","guru","guy","gym","gymnast","gyro","habitat","hacker","hacking","hacksaw","haiku","haircut","hairdo","haired","hairy","hallway","halo","halter","hamlet","hammer","hammock","hamster","hand","handbag","handball","handed","handful","handle","handsaw","handset","hanger","hanky","harbor","hardware","hare","harlot","harness","harvest","hat","hatchet","haul","hauler","hawk","hayloft","hazard","hazel","hazy","head","headache","headset","healthy","heaps","hearts","heavy","hedgehog","heifer","heiress","helium","helmet","helper","hem","hemline","hemlock","henna","herb","herbal","herder","hermit","herring","hexagon","hiccup","hickory","hidden","hideout","high","higher","highway","hiker","hill","hilltop","hinge","hipbone","hippie","hippo","hiss","hissing","history","hitter","hive","hoagie","hobbit","hockey","holding","holidays","hollow","holly","holster","home","honey","honeydew","hoodlum","hoofs","hooked","hookup","hoop","hopped","horizon","hormone","horn","hornet","horse","hosiery","host","hostess","hotdog","hotel","hound","housing","hub","hubby","hubcap","huge","hugger","hugging","hula","humid","humming","hummus","hundred","hungry","hunks","hunt","hunter","hunting","hurdle","hurl","husk","hutch","hybrid","hydrant","hyena","hymn","hyphen","ice","iceberg","icebox","iceman","icicle","icing","idol","igloo","ignite","iguana","image","impound","imprint","incense","inch","incline","income","index","indigo","indoors","infant","infantry","infield","ingest","inhaler","inkblot","inks","inlay","inlet","inn","inning","insect","inside","install","intake","intern","intro","invader","investor","invite","invoice","iodine","iris","iron","ironing","island","italics","itchy","item","ivory","ivy","jackal","jacket","jackpot","jade","jaguar","jam","janitor","jasmine","javelin","jawbone","jaws","jazz","jazzman","jeans","jeep","jelly","jerky","jersey","jester","jet","jewel","jeweler","jewelry","jigsaw","jimmy","jitters","jogger","jogging","john","journal","joust","judo","juggler","juice","jujitsu","jukebox","jump","junction","jungle","junior","juniper","jurist","jury","kale","karate","kayak","kazoo","kebab","kelp","kennel","kerosene","ketchup","kettle","key","keyed","keyhole","keypad","khaki","kick","kicking","kickoff","kiln","kimono","kingdom","kiosk","kit","kitchen","kitten","kitty","kiwi","knead","knee","kneecap","knelt","knitted","knock","knocking","knoll","knot","knuckle","koala","lab","label","labor","laborer","laced","lacquer","lactose","ladder","ladies","ladle","ladybug","lagoon","lake","lamp","lancer","landfill","landing","lantern","lapdog","laptop","large","larynx","lasagna","laser","lasso","latex","latte","laugh","laughing","laundry","laurel","lava","lawman","lawn","lawyer","layout","leader","leaf","leaflet","league","leaky","leapt","leash","leather","leaves","leaving","lecture","ledger","leech","left","leftover","legend","lemon","length","lens","lentil","leopard","letter","lettuce","lever","levy","library","lid","lifeboat","lifting","lighter","lilac","lily","limes","limo","limping","line","linear","lineup","lining","linked","linseed","lion","liqueur","liquid","list","listen","liter","lithium","little","llama","loaded","loading","loafer","loan","lobby","lobe","lobster","local","locate","locker","locking","locust","lodge","lodging","logbook","logo","lollipop","loner","lookout","loosen","loot","looter","lotion","lotto","lotus","lounge","lozenge","luau","luggage","lullaby","lumber","lunar","lunatic","lunch","lure","lymph","lynx","lyrics","macaw","machine","mackerel","madam","magenta","magic","magnet","maid","maiden","mailbag","mailbox","mailer","mailman","makeup","mama","mammal","mammoth","manager","manatee","mandolin","mango","manhole","maniac","manila","manor","mansion","mantis","mantle","manual","map","maple","marble","marine","market","marlin","maroon","marrow","marry","mars","marshal","mascara","mascot","mashed","mask","mason","massager","masses","massive","mastiff","matador","matinee","matrix","matron","matter","mauve","mayo","maze","meadow","meal","measure","media","medicine","medics","medium","medusa","meet","meeting","melody","melon","melted","member","memo","memoir","mentor","menu","meow","mercury","merge","mermaid","mesh","message","messy","meter","metro","midday","midnight","midterm","midtown","midwife","migrant","mildew","mileage","milk","milking","milkman","miller","minced","mineral","mines","minivan","minnow","mint","minute","mirage","mirror","mission","mister","misty","mix","mixer","mixture","mob","mobile","moccasin","mocha","model","module","moist","molar","moldy","mollusk","monarch","mongoose","monitor","monk","monsoon","monster","month","monthly","monument","moon","morning","morsel","mortar","mosaic","moss","motor","mount","mountain","mounted","mouse","movers","movie","moving","mud","muffin","muffler","mulch","mule","mullet","multiple","mummy","mural","muscle","museum","music","musical","muskrat","muslin","mustang","mustard","mutt","nacho","nanny","napkin","nation","native","nature","naval","nebula","neck","necklace","necktie","nectar","needles","neon","nephew","nerd","nerve","nest","netting","network","neuron","newborn","news","newsman","nibble","nickel","night","ninja","nod","nodding","noise","nomad","nominee","noodles","north","notary","notch","note","notepad","notice","notify","noun","nova","novel","novelist","nozzle","nugget","numb","nursery","nursing","nut","nutmeg","nylon","oak","oasis","oatmeal","oats","object","oboe","obtain","occupy","ocean","ocelot","octagon","octopus","office","oil","oiled","oilman","okra","olive","omega","omelet","onboard","onion","onstage","onyx","ooze","opal","opener","opening","opera","operate","opponent","optic","orange","orator","orbit","orchard","orchid","ordered","ore","oriole","orphan","ostrich","otter","ottoman","ounce","outback","outfit","outlet","outline","outpost","outside","oven","overalls","owner","oxford","oxygen","oyster","ozone","pacific","package","pad","padded","padlock","page","pageant","painful","paint","painted","painting","pajamas","palace","palette","panama","pancake","panda","panel","panther","papa","papaya","paper","paprika","parade","parakeet","parcel","parent","parfait","parish","park","parking","parkway","parlor","parrot","parsley","partner","party","passage","pasta","pastel","pastor","pastry","pasture","patch","pathway","patio","patriot","patrol","pattern","pavement","payday","paying","payload","payment","payroll","peacock","peak","peanut","pearl","pebble","pecan","pedal","peddler","pedicure","peel","peeler","peeling","pelican","pellet","pelvic","pen","pencil","pendant","penguin","penny","pension","people","pepper","perform","perfume","period","person","peso","petite","petunia","pewter","pharaoh","pharmacy","phoenix","phone","photo","physics","pianist","piano","piccolo","pickle","pickup","picnic","picture","pie","piece","pierced","pigeon","piggy","piglet","pigment","pigskin","pigsty","pilaf","piles","pileup","pilgrim","pillar","pillow","pilot","pinball","pinhole","pinky","pinned","pioneer","pipeline","piping","piranha","pirate","piston","pita","pitcher","pixel","pixie","pizza","placard","plaid","plane","planner","plaque","plasma","plastic","plateau","plated","plating","platoon","platter","platypus","player","playpen","plaza","pleat","pliers","plop","pluck","plugged","plum","plunger","plywood","pocket","podium","poem","poetry","pointy","poker","poking","pole","polish","polka","pollen","polymer","pompom","poncho","pond","ponytail","poodle","pool","popcorn","poplar","porch","porous","portal","portion","posse","possum","postage","poster","postman","postmark","pot","potato","pothole","potluck","pottery","poultry","pour","pouring","powwow","prairie","prance","prank","preach","prefix","present","pressure","pretzel","preview","primate","primer","printer","prism","prize","probe","process","product","profile","program","project","prom","prong","propane","prophet","props","protein","protest","prowler","prune","psalm","puberty","publish","pucker","pudding","puddle","pudgy","pueblo","puffy","pull","pulley","pulpit","puma","pumice","pumpkin","punching","punk","pupil","puppet","puppy","purple","purse","push","pushing","pushup","putty","puzzle","pyramid","python","quad","quail","quake","quarrel","quarry","quart","quarter","quiche","quilt","quilted","quintet","quiver","quiz","quote","rabbit","raccoon","racer","raceway","racing","radar","radio","radish","radius","radon","raft","rafter","rafting","ragweed","raider","railcar","railing","railroad","railway","rain","rainbow","raise","raisin","rally","ramrod","ranch","rancher","rapid","rapper","raptor","rattle","raven","ravine","rawhide","reactor","reading","readout","realm","realty","reap","rebel","rebuild","receipt","receiver","recess","recipe","recital","recoil","record","recruit","redbird","redness","redwood","reef","referee","refill","reflex","refuge","refund","reggae","region","register","reins","relay","release","relic","reload","remains","remark","remedy","remote","remover","repaint","repair","repeat","replace","replica","reply","report","reps","reptile","research","reset","residue","resume","retina","retired","retreat","return","reunion","reuse","revenue","reverend","reverse","reward","rewind","rewrite","rhino","rhubarb","rhythm","rib","ribbon","riches","ricotta","ride","riding","rigid","rigor","ring","rinse","ripple","risotto","rival","river","roach","road","roadway","roasted","robin","robot","rock","rodent","rodeo","roller","rolling","roman","roofer","roofing","rooftop","room","roost","rooster","ropes","roping","rosary","rose","rosebud","rosebush","rotate","rotunda","route","rowboat","royalty","rubber","rubbing","rubbish","ruby","rudder","rug","ruined","ruler","rumble","runner","running","runoff","runway","rusted","rusty","saber","sack","saddle","safari","safe","saffron","sailed","sailor","salad","salami","salary","salesman","saline","salon","salsa","salt","salted","salute","sample","samurai","sandal","sandbar","sandbox","sapling","sardine","sauce","sauna","sausage","savanna","savings","savior","saw","sawdust","sawed","sawmill","scaffold","scale","scallop","scanner","scarf","scene","scenery","scholar","school","scion","scoop","scooter","scorch","score","scout","scowl","scrabble","scrape","scratch","screech","screen","scribe","script","scroll","scuba","scythe","sea","seafood","seagull","sealant","seaport","seashore","seaside","season","seated","seaweed","second","sect","section","sector","sedan","seed","seedling","seeing","seeker","seesaw","segment","seize","self","seltzer","seminar","senate","senator","sensor","sepia","series","sermon","serpent","serum","servant","server","serving","sesame","sessions","setup","sewn","shackle","shadow","shake","shampoo","shank","shanty","sharp","sharpie","shaved","shaving","shawl","shears","sheath","sheet","shell","shelled","shelter","shelve","sherbet","sheriff","shield","shimmy","shingle","shining","shiny","ship","shipmate","shirt","shiver","shoe","shook","shopping","shorter","shorts","shoulder","shovel","shower","showing","shred","shriek","shrimp","shrine","shroud","shrub","shuffle","shut","shutdown","shutter","shuttle","sibling","sides","sierra","sieve","sign","signage","signal","silence","silent","silica","silicon","silky","silo","silver","singer","singing","singles","sink","siren","sitcom","site","sitting","skater","skating","sketch","skewer","skid","skier","skiing","skillet","skinny","skunk","sky","skydive","skyline","slacks","slam","slant","slate","slaying","sledge","sleep","sleeve","sleigh","slept","sliced","slick","slide","sliding","slimy","slinky","slipper","slipping","slobber","slope","slot","slowly","slug","slurp","smelt","smile","smiling","smirk","smith","smog","smoked","smoky","smooth","smudge","snag","snail","snapper","snaps","snare","sneer","sneeze","sniffing","snoring","snorkel","snow","snowman","soaked","soaking","soap","soapbox","soccer","soda","soft","software","soles","solid","solvent","sonar","sonata","song","soprano","sorbet","sorcerer","source","south","soviet","soybean","space","spades","spandex","spaniel","sparkle","sparks","sparrow","spat","spatula","spawn","speaker","spear","speck","speech","spelling","spent","spew","sphere","sphinx","spices","spicy","spider","spiked","spill","spinach","spindle","spine","spinner","spiral","spirits","splash","split","spoke","sponge","sponsor","spoon","spoonful","sport","spotted","spouse","sprang","spray","sprayer","spread","spree","sprint","sprite","sprout","spruce","spur","square","squash","squat","squawk","squeak","squeeze","squid","squint","squirm","squirrel","stadium","staff","stage","stain","stairs","stall","stance","stand","staple","star","starch","starfish","starlet","starry","starter","starve","stash","static","station","statue","stayed","steak","steamer","steamy","steel","steeple","stencil","step","stepped","stereo","sterling","steward","sticker","sticks","stilt","stirrup","stock","stone","stool","stopper","storage","story","strait","strap","stream","street","strength","stretch","strike","string","striped","strobe","strudel","strut","stubble","stucco","stud","student","studio","stuffed","stump","stunt","stylist","stylus","subject","subtitle","suburb","subway","suds","suede","sugar","suit","suitor","sulfate","sulfur","sultan","summer","summit","sumo","sun","sunbeam","sunbird","sunburn","sundae","sundial","sundown","sunfish","sunken","sunlit","sunrise","sunroof","sunset","sunspot","supper","supply","surf","surface","surfer","surprise","survey","sushi","suture","swallow","swamp","swan","swarm","sweater","sweeper","swerve","swift","swim","swimmer","swimwear","swing","swipe","swirl","switch","swivel","swollen","symbol","syrup","system","tabby","table","tabletop","tabloid","tackle","taco","tadpole","taffy","tail","takeout","talk","tang","tangle","tanker","tanned","tape","tapping","target","tarmac","tarp","tartar","tassel","taste","tattoo","taut","tavern","taxi","taxicab","teacher","teacup","team","teammate","teapot","teddy","teens","teeth","teller","temp","template","temple","tenant","tendon","tennis","tenor","tent","termite","terrace","terrain","terrier","tested","testing","textile","texture","thaw","theater","thermos","thesis","thick","thimble","thing","thirsty","thorny","thread","throat","throne","throttle","throw","thrust","thud","thump","thunder","thyme","tiara","tibia","ticket","tickled","tidy","tied","tiger","tights","tile","timber","timothy","tin","tinsel","tinted","tipped","tiptoe","tissue","titan","titanic","toast","toaster","toddler","toenail","tofu","toggle","token","tomahawk","tomato","tomboy","tomcat","tongs","tonic","tonight","tonsil","toolbox","tooth","topaz","tops","topsoil","torque","torso","tossing","totem","touched","toupee","tourist","tower","towing","town","toy","trace","trachea","tractor","trader","trading","traffic","trailer","trainee","transfer","transit","trapeze","traps","tray","treat","tree","treetop","tremor","trial","tribe","triceps","tricycle","trident","trigger","trinket","trip","triple","tripod","trolley","trooper","troops","trophy","tropics","trough","troupe","trout","trowel","truck","trucker","truffle","trumpet","trunks","tsunami","tube","tubing","tucking","tugboat","tuition","tulip","tumbler","tuna","tundra","tuner","tunnel","turban","turbine","turbo","turkey","turned","turning","turnip","turns","turret","turtle","tutor","tutu","tux","tuxedo","twain","tweed","twice","twig","twilight","twins","twist","twister","tycoon","tyke","typhoon","typist","typo","tyrant","ulcer","umpire","uncut","unfold","unicorn","uniform","unit","unload","unlock","unpack","unplug","untied","unzip","uphill","upright","uptown","upward","urchin","urn","usher","utensil","vacant","vaccine","vacuum","valet","valve","vampire","vanilla","vapor","varmint","vase","vault","vegan","veggie","vehicle","veil","velvet","vendor","venom","verse","vertebra","vessel","veteran","veto","vibrate","video","view","viewer","villa","village","villain","vinegar","vinyl","violet","violin","viper","visa","vision","visit","visitor","visor","visual","vitamin","vixen","voice","volcano","volley","voltage","volume","voter","voting","voucher","vowel","voyage","vulture","waffle","wages","wagon","waiver","walker","walking","walkway","wallet","walnut","walrus","waltz","warbler","wardrobe","warlock","warmth","warning","warrant","warrior","washer","washing","washtub","wasp","watched","water","waterbed","watt","waving","wavy","wax","waxed","wearer","wearing","weary","weasel","weave","web","wedding","weeds","week","weekend","weekly","weeping","weight","weld","welder","wept","wetland","whack","whale","whaling","wharf","wheat","wheel","wheeled","wheeze","whey","whine","whirl","whisk","whisper","whistle","whites","wicker","widget","widower","width","wiggle","wildcat","wildfire","wilt","wimp","wince","wind","window","winery","winged","winking","winter","wire","wiretap","wiring","witness","wiz","wizard","wok","wolf","wooden","woodland","woods","woodwind","woolly","worker","working","workman","workout","works","world","wrap","wrapped","wrapping","wrecker","wrench","wrestle","wrinkle","wrist","write","writing","written","yacht","yard","yeast","yelling","yoga","yogurt","yoke","young","zebra","zinc","zipper","zips","zombie","zoo"];
+    const SCENES = {"details":["curly","happy","funny","sweet","sleepy","friendly","proud","playful","brave","lively","silver","magical","fluffy","round","shiny","little","large","silly","curious","pink","green","purple","fuzzy","striped","smiling","glowing","paper","magic","wooden","tall","thin","enormous","winged","masked","waving","cheerful","spooky","grinning","colorful","glass","smooth","icy","bright","sparkly","rubber","wavy","sparkling","floppy","bouncy","spiky","gold","small","glossy","frosty","light","dotted","wide","square","warm","tangerine","misty","metallic","amber","luminous","pearly","electric","hazy","smoky","rough","thorny","crisp","messy","flat","crunchy","patchwork","short","antique","immense","patterned","slow","massive","snowy","chilly","flaming","zigzag","muddy","rainy","wobbly","flickering","bumpy","speedy","furry","glittering","swift","cozy","gray","scarlet","crimson","ruby","apricot","lime","lavender","lilac","olive","teal","aqua","turquoise","indigo","plum","emerald","sandy","tan","cinnamon","mustard","neon","pastel","checkered","plaid","gleaming","dazzling","blazing","beaming","moonlit","starlit","radiant","polished","frosted","foggy","cloudy","damp","sizzling","bubbling","bubbly","foamy","shaggy","pointy","feathery","fringed","scaly","prickly","slippery","grassy","glitzy","transparent","mini","jumbo","oval","crooked","spiral","shaky","stretchy","puffy","chunky","jagged","tangled","vintage","grand","tipped","knotted","braided","miniature","tame","runaway","peaceful","comfy","iron","lace","canvas","oak","birch","cork","string","wax","water","mud","lightning","space","holiday","sunrise","starlight","arctic","treasure","clockwork","cartoon","speeding","blooming","ringing","ticking","crackling","buzzing","rumbling","looping","jeweled","beaded","padded","handmade","rusted","soapy","ceramic","iced","maroon","quilted","recycled","volcanic","plush","rippling","circular","magnetic","creamy","chalky","bronzed","airborne","feathered","undersea","beige","waterproof","gummy","steamy","baggy","brittle","gooey","velvety","flowered","stubby","frothy","revolving","springy","frizzy","curved","squishy","spongy","shaded","robotic","marbled","spotless","woven","sapphire","translucent","wiggly","freckled","wrinkly","squeaky","speckled","glistening","twinkly","reflective","shimmering","milky","firelit","stitched","crumbly","flecked","ridged","glaring","stripy","embroidered","rippled","crinkled","bendy","gritty","powdery","studded","stony","tiled","zippy","running","surprised","shy","delighted","amazed","frowning","blushing","excited","heroic","giggling","mighty","gentle","lucky","cute","merry","eager","woolly","careful","daring","pleased","hungry","thoughtful","weary","humming","startled","loud","determined","kind","chuckling","clever","witty","joyful","confident","fast","puzzled","quiet","thrilled","calm","jolly","athletic","noisy","yawning","snoring","thirsty","polite","confused","cranky","grouchy","giddy","timid","bashful","fearless","bored","cuddly","elegant","graceful","tricky","cheeky","chatty","helpful","dashing","hooded","caped","crowned","dressed","whiskered","barefoot","joking","skiing","surfing","diving","peeking","howling","barking","growling","purring","chirping","squeaking","knitting","sewing","digging","riding","rowing","trembling","tiptoeing","standing","resting","escaping","hovering","sinking","creaking","dangling","crashing","acrobatic","relaxed","horned","muscular","helmeted","nimble","dimpled","restless","prancing","frantic","squinting","posing","slouching","nodding","napping","chewing","creeping","drowsy","dazed","shocked","dreaming","tender","armored","snoozing","fashionable","fleeing","racing","stumbling","trotting","skidding","rushing","whispering","dozing","bolting","jumping","dancing","laughing","marching","hopping","shivering","drifting","starry","wandering","swooping","soaring","blinking","swaying","playing","flapping","swimming","sneezing","wobbling","leaping","skating","whistling","flashing","twinkling","fluttering","swirling","gliding","zooming","shaking","jogging","shouting","skipping","talking","sprinting","galloping","stomping","sleeping","ginger","clay","diamond","crystal","cedar","wool","copper","bamboo","metal","honey","floral","silk","plastic","maple","felt","cotton","tropical","winter","butter","jam","sugar","steel","cardboard","blueberry","marshmallow","vanilla","ivory","popcorn","straw","brick","coffee","pineapple","brass","shadow","caramel","peanut","jade","toasted","dripping","shaken","frozen","crumpled","scratched","dented","cracked","stained","splashed","bundled","glittered","worn","restored","framed","washed","stretched","waxed","draped","lined","scented","hollow","shallow","busy","fragrant","new","splashing","toppling","printed","sealed","orange","rainbow","peach","clear","patched","fairy","dragon","robot","flying","pumpkin","cherry","banana","coconut","flower","sun","moon","mango","fried","bent","spinning","famous","beautiful","bouncing","cheering","rocking","chasing","calling","watching","drawing","stretching","eating","sniffing","twisting","freezing","folded","steaming","rattling","circling","bending","climbing","surprising","rolling","floating","juggling","turning","shining","moving","skinny","loyal","foolish","mysterious","ablaze","able","abrupt","absent","absentminded","absorbent","abundant","accidental","accomplished","accurate","active","adaptable","adorable","advanced","adventurous","affectionate","agile","agreeable","alert","alpine","amazing","ambitious","amused","amusing","angelic","animated","annoyed","aquatic","artistic","asleep","astonished","astonishing","attentive","authentic","autumn","autumnal","average","aware","awesome","awkward","azure","backwards","balanced","basic","beeping","beloved","bemused","bespectacled","bewildered","bighearted","bilingual","bizarre","blank","blessed","blissful","blueish","blunt","blur","blurry","bonny","bossy","boundless","breezy","brilliant","bristly","brushed","bulky","candid","carefree","careless","casual","cautious","charming","chestnut","classic","close","coastal","colourless","comfortable","comical","concerned","content","courageous","crafty","creative","current","dapper","dear","decorative","delicate","delightful","denim","different","digital","dishevelled","distant","dramatic","dull","eastern","easy","easygoing","educated","efficient","enchanted","energetic","epic","exotic","experienced","extra","fabulous","faded","faithful","familiar","fantastic","favourite","final","fine","first","fit","fitted","flashy","forest","forward","fresh","future","global","gorgeous","great","healthy","hilarious","historical","honest","hopeful","humble","important","impressive","independent","indoor","intelligent","interesting","inventive","invisible","jaunty","leafy","legendary","lunar","main","majestic","major","middle","mild","minor","modern","modest","mountain","musical","narrow","natural","neat","nice","noble","northern","obvious","only","open","ordinary","original","other","outdoor","perfect","physical","pleasant","popular","possible","powerful","present","pretty","previous","pure","rare","ready","recent","regular","rocky","safe","second","senior","serious","silent","similar","simple","single","smart","social","solar","special","specific","spotted","successful","sudden","traditional","true","unique","unusual","useful","usual","various","western","windy","wonderful","summer","glitter","coral","ocean","river","sunset","morning","midnight","swinging","jazzy","sonic","jet","wispy","gigantic","sporty","still","stormy","circus","cosmic","desert","garden","island","jungle","music","pepper","rust","sea","thunder","camping","chatting","cooking","fishing","hiking","painting","reading","thinking","traveling","working","writing","salty","sticky","baked","cocoa","apple","bubblegum","moonlight","valley","earth","comet","rocket","pirate","disco","birthday","evening","daily","airport","aquarium","ash","asphalt","attic","aurora","avalanche","avocado","bakery","barn","baseball","basket","bay","bean","beech","blanket","boardwalk","boat","book","bread","breakfast","bucket","canyon","carrot","cave","cereal","cheese","chess","city","cliff","cottage","country","crown","dawn","daylight","dinner","dusk","echo","egg","elm","festival","field","fog","football","galaxy","garlic","harbour","harvest","hill","hockey","library","lunch","market","marsh","meadow","mirror","movie","noodle","onion","orchard","palace","pasta","picnic","pie","ranch","raspberry","road","sail","school","soccer","street","tennis","theatre","timber","tomato","twilight","village","walnut","waterfall","willow","world","acoustic","apologetic","baffled","boastful","breathless","chilled","courteous","diligent","enthusiastic","exhausted","expressive","fascinated","flexible","forgetful","frustrated","generous","gifted","gleeful","greedy","impatient","impressed","jealous","logical","mischievous","organised","outgoing","relieved","remarkable","romantic","satisfied","spirited","splendid","stubborn","talented","trusting","willing","airbrushed","bedazzled","belted","blurred","buttoned","checked","cloaked","coated","dense","magnificent","mechanical","medium","abstract","acorn","backyard","barley","biscuit","blackberry","charcoal","cider","citrus","cranberry","cucumber","daffodil","grapefruit","hazel","jasmine","moss","nut","orchid","aluminium","arched","aromatic","academy","afternoon","amusement","anchor","archery","arena","armour","art","asteroid","astronomy","atlas","badge","ballroom","band","barbecue","bedroom","bookshop","border","bowl","bridge","buffet","cabin","calendar","carnival","car","chair","chimney","cinema","circle","clubhouse","coast","concert","corner","costume","court","curtain","dock","door","family","gate","globe","hat","home","hotel","kitchen","lighthouse","museum","opera","playground","rooftop","shop","skate","ski","stadium","station","surf","zoo","hardworking","imaginative","positive","reliable","welcoming","backlit","blustery","clouded","dainty","distracted","feisty","festive","frilly","glimmering","inspired","nocturnal","alarmed","annoying","baffling","bustling","challenging","changing","chattering","colossal","comforting","contented","echoing","exploring","fetching","fidgeting","focused","folding","gathering","hurrying","learning","lighted","mixing","paddling","rotating","amethyst","apron","arcade","arch","background","bagpipe","ballet","bathtub","blossom","bracelet","cabinet","cello","cone","cushion","film","flute","gem","house","jewel","kettle","machine","mask","motor","mystery","notebook","office","paint","pastry","pond","postcard","ribbon","ring","shell","song","stage","toy","trumpet","window"],"actors":["singer","firefighter","clown","wizard","dancer","sculptor","magician","captain","butterfly","hero","eagle","swan","panda","cow","astronaut","teacher","conductor","milkman","rabbit","detective","fox","goose","lawyer","farmer","cyclist","roofer","tourist","beekeeper","sailor","doctor","king","pilot","queen","bear","bunny","dolphin","tiger","mouse","squirrel","lion","chef","baker","horse","turtle","frog","puppy","giraffe","kangaroo","elephant","koala","penguin","whale","mermaid","chicken","bee","hawk","dinosaur","owl","ghost","wolf","waiter","mechanic","painter","runner","player","engineer","golfer","knight","student","poet","unicorn","parrot","elf","librarian","snowman","footballer","duck","gorilla","goat","hippo","shark","octopus","crab","snail","rooster","deer","kitten","finch","duckling","piglet","pony","llama","cheetah","leopard","jaguar","raccoon","otter","flamingo","seal","hedgehog","hamster","gerbil","goldfish","hound","collie","spaniel","poodle","bulldog","corgi","husky","terrier","dalmatian","greyhound","labrador","parakeet","canary","cockatoo","budgie","gecko","iguana","tortoise","bull","calf","lamb","turkey","pigeon","dove","foal","mule","mare","gosling","ferret","cub","coyote","skunk","badger","chipmunk","groundhog","porcupine","armadillo","possum","lemur","meerkat","sloth","ape","chimp","orangutan","panther","puma","bobcat","lynx","cougar","hyena","jackal","rhino","alpaca","buffalo","bison","yak","fawn","reindeer","antelope","gazelle","warthog","anteater","aardvark","mongoose","weasel","mink","grizzly","mammoth","wombat","wallaby","bird","robin","falcon","vulture","raven","magpie","jay","bluebird","blackbird","sparrow","starling","woodpecker","peacock","pelican","ostrich","emu","kiwi","puffin","stork","crane","seagull","hummingbird","toucan","cuckoo","quail","pheasant","mallard","wren","cardinal","buzzard","condor","albatross","macaw","ant","bumblebee","wasp","beetle","ladybug","moth","dragonfly","grasshopper","caterpillar","spider","slug","worm","firefly","mosquito","termite","mantis","scorpion","earthworm","tadpole","toad","salamander","newt","fish","walrus","orca","narwhal","manatee","stingray","seahorse","squid","lobster","oyster","shrimp","eel","tuna","salmon","trout","carp","catfish","sardine","minnow","piranha","pufferfish","alligator","crocodile","snake","python","chameleon","raptor","gnome","troll","goblin","genie","monster","yeti","alien","cyborg","ninja","princess","jester","empress","puppet","mascot","mime","acrobat","explorer","sheriff","ranger","viking","pixie","phantom","gremlin","gargoyle","phoenix","juggler","spy","ogre","caveman","vampire","werewolf","zombie","android","sultan","griffin","gopher","rattlesnake","bullfrog","chihuahua","honeybee","dachshund","bloodhound","sheepdog","kingfisher","artist","actress","ballerina","drummer","guitarist","pianist","fiddler","trumpeter","musician","composer","cartoonist","animator","comedian","filmmaker","wrestler","model","designer","jeweler","rapper","diva","waitress","gardener","florist","fisherman","builder","plumber","welder","architect","scientist","inventor","professor","nurse","dentist","vet","barber","hairdresser","shoemaker","grocer","merchant","cashier","shopkeeper","zookeeper","lifeguard","messenger","butler","miner","lumberjack","woodcutter","blacksmith","mailman","barista","coach","trainer","referee","decorator","hiker","camper","climber","jogger","traveler","passenger","skater","surfer","swimmer","gymnast","athlete","sprinter","racer","rider","jockey","boxer","bowler","goalie","cheerleader","scout","cellist","storyteller","cameraman","walker","dreamer","chemist","cobbler","grandma","granny","visitor","bride","groom","bandleader","reader","shopper","vendor","winner","adventurer","snowboarder","violinist","skier","archer","carpenter","astronomer","journalist","shepherd","dressmaker","porter","striker","instructor","backpacker","chauffeur","ringmaster","champion","angel","hen","actor","courier","reporter","emperor","sorcerer","sorceress","director","inspector","worker","author","postman","marshal","maid","umpire","duke","assistant","babysitter","janitor","surgeon","navigator","gladiator","lioness","kitty","pup","piggy","bug","clam","hornet","stallion","wildcat","chimpanzee","locust","dingo","wolverine","retriever","colt","platypus","watchdog","ladybird","jackrabbit","songbird","insect","chinchilla","tomcat","grandmother","grandfather","performer","soprano","flutist","roadrunner","woodchuck","tracker","mannequin","volcano","submarine","balloon","airplane","bicycle","wagon","kite","snowflake","clock","skateboard","sunflower","violin","tree","raindrop","teacup","pancake","cake","snowball","cupcake","candle","teapot","tractor","piano","guitar","toaster","shoe","truck","cloud","daisy","umbrella","taxi","suitcase","van","planet","mushroom","cookie","lantern","leaf","pizza","slipper","jellybean","pinecone","castle","watermelon","cricket","hamburger","bubble","cabbage","cactus","strawberry","teddy","sandwich","spaceship","doll","drum","potato","statue","meteor","tulip","rose","burger","pickle","camera","crayon","backpack","windmill","drone","scooter","bike","helicopter","jeep","glider","tram","sled","blimp","trolley","motorcycle","engine","sailboat","canoe","kayak","radio","magnet","melon","capybara","angler","friend","pupil","entertainer","nanny","scholar","volunteer","busker","seamstress","bellhop","motorist","keeper","aviator","warrior","officer","tricycle","unicycle","yacht","tugboat","rowboat","steamboat","speedboat","shuttle","sleigh","carriage","ambulance","bulldozer","minivan","pickup","snowboard","surfboard","satellite","parachute","limo","snowplow","chariot","lifeboat","houseboat","streetcar","monorail","firetruck","steamship","motorbike","motorboat","stroller","snowmobile","forklift","paddleboat","hoverboard","limousine","buggy","airship","gondola","bobsled","locomotive","sedan","accordionist","accountant","admiral","admirer","adviser","agent","aide","airman","alchemist","amateur","ambassador","amphibian","analyst","anchovy","angelfish","anglerfish","announcer","appraiser","apprentice","arbiter","archivist","attendant","auctioneer","auditor","axolotl","bagpiper","balloonist","ballplayer","banjo","banjoist","barnacle","baron","baroness","barracuda","bass","bassist","bassoonist","bat","beginner","bellboy","bicyclist","biologist","birdwatcher","blogger","bluejay","boater","boatman","bonobo","bookbinder","bookkeeper","bookseller","bookworm","botanist","bowman","brewer","broadcaster","cadet","campervan","canoeist","caravan","carer","caretaker","caribou","cartographer","castaway","catcher","caterer","celebrity","centaur","centipede","chancellor","charmer","cheesemaker","cherub","cicada","clarinetist","clerk","clockmaker","clownfish","collector","colonel","columnist","comic","commentator","consultant","contestant","contractor","coordinator","crafter","craftsman","creator","cricketer","critic","curator","customer","cuttlefish","daredevil","dealer","developer","dogfish","doorman","dormouse","driver","duchess","editor","educator","electrician","emcee","fisher","fishmonger","flyer","foreman","forester","founder","geographer","geologist","glazier","goalkeeper","goldsmith","governor","grandad","grouse","guest","handyman","harmonica","hatter","helper","herring","historian","hobbyist","housekeeper","ibis","illustrator","joker","kayaker","keyboardist","labourer","lark","lecturer","locksmith","manager","marmot","miller","monkey","mountaineer","neighbour","novelist","observer","official","operator","patient","pedestrian","pharmacist","photographer","pioneer","presenter","producer","programmer","publisher","puppeteer","researcher","resident","secretary","spacewoman","speaker","stargazer","technician","trader","watchmaker","watchman","weaver","woodcarver","zoologist","aardwolf","addax","antbird","bassett","bassoon","bearcat","billy","bluebell","bluefin","boa","bobolink","bullfinch","caracal","catbird","civet","cockatiel","cormorant","cottonmouth","cowbird","crayfish","damselfly","earwig","egret","ermine","gibbon","grouper","guinea","haddock","hornbill","ibex","impala","jackdaw","kookaburra","lionfish","macaque","nutcracker","oriole","osprey","partridge","perch","tapir","warbler","wildebeest","zebu","adjudicator","aubergine","barrel","battery","beanstalk","bumper","button","dandelion","doughnut","dumpling","fruit","gingerbread","helmet","ladder","paperclip","pencil","soap","sock","spoon","wheel","biographer","boarder","bouncer","bricklayer","broker","computer","copywriter","councillor","harpist","soloist","stylist"],"verbs":["paints","painted","draws","drew","sketching","framing","films","filmed","filming","watches","outlines","outlining","finds","found","finding","reveals","revealed","revealing","studies","studying","observes","observing","traces","tracing","uncovers","uncovered","uncovering","counts","counted","counting","imagines","imagining","compares","comparing","examines","examining","notices","noticing","inspects","inspected","inspecting","decorates","decorating","copies","copying","sees","saw","seeing","collects","collected","collecting","lifts","lifted","lifting","hides","hid","hiding","caught","weighs","weighing","picks","picked","picking","spots","spotting","balances","balancing","brings","brought","bringing","pushes","pushing","chases","gathers","gathered","carries","carrying","holds","held","holding","pulled","pulling","passes","passing","follows","followed","following","guided","guarded","guarding","showed","showing","checks","checking","moves","scoops","scooped","scooping","admires","admiring","slid","sliding","discovers","discovered","discovering","dodges","dodging","covers","covered","covering","displays","displayed","displaying","nudges","nudging","captures","capturing","tracked","faces","facing","fetches","delivers","delivered","delivering","transports","transported","hauls","hauled","hauling","saves","saving","chooses","chose","choosing","touches","touching","taps","tapped","tapping","bounces","twirls","twirled","twirling","grabs","grabbed","grabbing","sweeps","swept","sweeping","assembles","assembling","made","making","repairs","repaired","repairing","loaded","raised","buys","buying","sprays","sprayed","spraying","arranges","arranging","sorts","sorted","sorting","piles","piling","flips","flipped","flipping","wins","won","winning","lowers","lowered","lowering","shares","sharing","washing","cleans","cleaned","cleaning","freezes","froze","juggles","throws","threw","throwing","wears","wearing","floats","floated","colored","coloring","labels","labeled","labeling","polishes","polishing","wheeled","wheeling","releases","releasing","took","shines","pocketed","wipes","wiping","borrows","borrowed","borrowing","mails","mailed","mailing","invents","invented","inventing","designs","designed","designing","rubs","rubbed","rubbing","sticks","stuck","sticking","crafts","crafted","crafting","unloads","unloaded","unloading","exchanges","exchanging","dusts","dusted","dusting","flings","flung","flinging","sculpts","sculpted","sculpting","waved","buries","twists","twisted","grips","gripped","gripping","shaped","glues","gluing","marks","marked","carves","carving","organizes","organizing","bends","rattles","stitches","stitching","soaks","soaked","soaking","snaps","snapped","snapping","scatters","scattered","scattering","dries","drying","mended","stores","storing","flattens","flattened","flattening","stamps","stamped","stamping","stashes","stashing","hoards","hoarded","shuffles","shuffling","pops","popped","popping","scrubs","scrubbed","scrubbing","unpacks","unpacked","unpacking","rinses","rinsing","serves","serving","sprinkles","sprinkling","stirred","stirring","spreads","spreading","mixes","peels","peeled","peeling","dips","dipped","dipping","tastes","tasting","ate","nibbles","nibbling","sliced","pours","poured","pouring","bites","bit","grows","growing","sniffs","sniffed","roasts","roasted","roasting","grills","grilled","grilling","blended","grates","grating","melted","cuts","cutting","heats","heated","harvested","harvesting","cracks","cracking","steams","steamed","cooked","grinds","salted","grinding","boils","boiled","boiling","chills","chilling","mashed","cools","squashing","dissolves","dissolving","crossing","navigates","navigating","explores","views","viewed","viewing","surveys","surveyed","surveying","climbs","climbed","enters","entered","entering","leaves","left","trails","locates","locating","scales","scaling","flew","steered","parking","paddles","stops","stopped","stopping","tows","towing","lands","landed","landing","drove","driving","wrapped","packaging","bags","bagged","drops","dropped","dropping","grasps","grasped","grasping","tosses","tossing","shook","fixed","tidies","tidying","offers","offered","offering","pressed","traded","turns","turned","rocks","rocked","tumbles","tumbling","squeezes","squeezing","places","placing","unwraps","unwrapped","unwrapping","flicks","flicked","flicking","handles","handling","sells","sold","selling","carts","carted","rolls","rolled","swung","stacked","lays","laid","laying","tucks","tucked","tucking","shipped","shipping","launches","launching","spins","spun","dragged","dragging","orders","ordered","ordering","presented","presenting","selects","selected","selecting","returns","returned","returning","builds","built","building","shifts","shifted","shifting","parades","parading","measures","measuring","creates","creating","stretches","tilts","tilted","tilting","hoists","hoisted","hoisting","reached","approaches","approaching","orbited","orbiting","above","below","under","beside","near","inside","outside","opposite","atop","around","behind","across","alongside","beyond","over","underneath","against","beneath","among","sketched","photographed","circled","catching","guards","transporting","makes","loads","loading","raising","pockets","pocketing","mending","blending","melts","heating","salts","salting","cooling","squashed","crossed","leaving","trailed","trailing","packaged","fixing","pressing","reaching","accepts","accepted","accepting","acquires","acquiring","adds","added","adding","adjusts","adjusted","adjusting","advertises","advertising","adores","adoring","auctions","auctioning","boxed","boxing","brushes","brushing","classifies","classifying","colours","combines","combining","donates","donating","exhibits","exhibited","exhibiting","helps","helped","helping","keeps","keeping","loved","loving","manages","managing","needs","needed","needing","owns","owned","owning","prepares","preparing","protects","protected","protecting","receives","receiving","recovers","recovered","recovering","recycles","recycling","removes","removing","rents","rented","renting","replaces","replacing","rescues","rescuing","restores","restoring","supports","supported","supporting","tests","tested","treasured","treasuring","uses","using","wants","wanting","animates","animating","applauds","applauded","applauding","appreciates","appreciating","assesses","assessing","avoids","avoided","avoiding","browses","browsing","catalogued","cataloguing","celebrates","celebrating","charting","contemplates","describes","describing","detects","detected","detecting","documents","documented","documenting","envisions","envisioned","envisioning","glimpses","glimpsing","highlights","highlighted","highlighting","identifies","identifying","illustrates","illustrating","introduces","introducing","mentions","mentioned","mentioning","models","modeled","modeling","names","naming","pictured","picturing","pinpoints","pinpointed","pinpointing","praises","prefers","preferred","preferring","printing","recognises","recognising","recorded","recording","remembers","remembered","remembering","reviews","reviewed","reviewing","scans","scanned","scanning","searches","searching","senses","sensing","visits","visited","visiting","welcomes","bundles","bundling","fastens","fastened","fastening","positions","positioned","positioning","rearranges","rearranging","rebuilds","rebuilding","redecorates","redecorating","reloads","reloaded","reloading","reshapes","reshaping","rotates","suspends","suspended","suspending","tying"],"objects":["dolls","rainbows","pencils","marbles","toys","stickers","cups","clocks","ribbons","rings","keys","lamps","masks","shoes","hats","coins","notebooks","whiteboards","flowers","guitars","shells","drums","gifts","books","crowns","gloves","kites","plates","feathers","barrels","cameras","scarves","brooms","trophies","skateboards","lanterns","spoons","socks","letters","bottles","bathtubs","forks","chalkboards","benches","kettles","balls","lids","bows","curtains","chairs","combs","horns","umbrellas","frisbees","disks","beanbags","medals","telescopes","helmets","puppets","blankets","pianos","boomerangs","jars","whistles","teddies","backpacks","cords","diamonds","jackets","boxes","teapots","ladders","mugs","vases","candles","violins","microphones","sweaters","badges","snowflakes","trumpets","gemstones","matchboxes","posters","mittens","fireworks","springs","tickets","maps","pots","bubbles","fireflies","buckets","treasures","moons","snowballs","flags","pictures","papers","crayons","mirrors","jewels","rulers","cookbooks","telephones","calendars","schoolbags","erasers","pens","roses","puzzles","games","hoops","sandcastles","skates","skis","prizes","magnets","squares","triangles","stripes","cubes","pinwheels","streamers","wands","baseballs","basketballs","footballs","flutes","charms","shovels","banners","sparklers","ornaments","compasses","torches","flashlights","nets","drumsticks","necklaces","sails","spinners","patches","mazes","padlocks","canes","dominoes","volleyballs","pennants","catapults","propellers","diplomas","sandals","sneakers","laces","shoelaces","coats","skirts","suits","ties","aprons","vests","belts","zippers","sleeves","collars","raincoats","purses","suitcases","wallets","baskets","handbags","uniforms","bracelets","brooches","headbands","buckles","fans","tiaras","ponchos","beanies","bathrobes","hairpins","visors","blazers","outfits","neckties","blouses","swimsuits","cardigans","tuxedos","turtlenecks","tutus","bandanas","sundresses","dishes","saucers","glasses","cartons","straws","napkins","sponges","ladles","pitchers","cushions","sheets","quilts","paintings","photos","rakes","dusters","radios","bulbs","drawings","portraits","magazines","newspapers","markers","postcards","parcels","bookmarks","sketchbooks","lenses","laptops","keyboards","batteries","lightbulbs","harps","cellos","tambourines","saxophones","banjos","fiddles","ukuleles","records","pipes","threads","horseshoes","storybooks","anchors","passports","chessboards","tokens","stopwatches","armbands","batons","wishbones","lasers","paintboxes","megaphones","lunchboxes","scrolls","clipboards","cowbells","harmonicas","canvases","toolboxes","accordions","teaspoons","bonnets","clarinets","stoves","pillowcases","stereos","wardrobes","saddles","briefcases","diaries","vacuums","wrenches","dishcloths","nutshells","hairbrushes","chopsticks","cables","saltshakers","blueprints","textbooks","lockets","doorbells","goblets","tablecloths","hairdryers","flasks","computers","keychains","bouquets","kazoos","snowglobes","spotlights","spatulas","recorders","menus","hangers","billboards","sculptures","plugs","reels","tripods","crates","envelopes","teacups","trampolines","seesaws","sofas","couches","beds","carpets","fridges","sinks","cabinets","drawers","shelves","doorknobs","tubs","bins","televisions","screens","mailboxes","armchairs","mattresses","seats","easels","machines","hammocks","dartboards","kiosks","bookshelves","bookcases","baths","dressers","jukeboxes","typewriters","birdcages","dishwashers","cupboards","mowers","counters","chandeliers","poles","flagpoles","treadmills","carousels","steps","sunflowers","violets","lilies","orchids","daffodils","poppies","dandelions","bluebells","blossoms","petals","bushes","ferns","logs","vines","clovers","palms","oaks","maples","hedges","shrubs","beehives","webs","eggshells","seashells","pearls","pebbles","gems","rubies","emeralds","sapphires","fossils","boulders","pinecones","comets","meteors","asteroids","puddles","haystacks","flowerpots","seedlings","plants","snowdrops","birches","footprints","spirals","lotuses","droplets","snowdrifts","anthills","crescents","roots","fireballs","buttercups","tulips","rainclouds","raindrops","crystals","corals","daisies","suns","colorings","paperclips","movies","notes","trays","chimneys","timers","antennas","blenders","costumes","lipsticks","softballs","headsets","stockings","thrones","drills","microscopes","jigsaws","binders","sweatshirts","cassettes","trombones","keypads","paperbacks","murals","scrapbooks","platters","figurines","hourglasses","wreaths","stencils","souvenirs","shawls","anklets","staplers","snorkels","dumbbells","mailbags","parkas","jumpsuits","overcoats","sundials","fishbowls","icicles","bugles","thermoses","beachballs","kimonos","oboes","bangles","towels","jerseys","folders","albums","printers","atlases","gowns","calculators","gongs","coasters","dollhouses","medallions","doormats","wristbands","dustpans","bongos","saucepans","lampshades","broomsticks","barbells","flapjacks","handbells","magnifiers","rollers","shoeboxes","canteens","projectors","faucets","earphones","canisters","satchels","handlebars","beakers","beanstalks","carrots","cherries","apples","oranges","donuts","potatoes","pumpkins","grapes","bagels","pizzas","cookies","pancakes","tomatoes","lemonades","berries","avocados","meatballs","onions","lemons","blueberries","watermelons","peaches","muffins","cupcakes","sandwiches","waffles","jellybeans","burgers","coconuts","peppers","mangoes","lollipops","pineapples","pretzels","cucumbers","melons","pistachios","eggs","raspberries","apricots","raisins","tangerines","grapefruits","currants","olives","pickles","radishes","turnips","cabbages","mushrooms","peanuts","walnuts","chestnuts","almonds","acorns","fruits","vegetables","seeds","biscuits","brownies","tarts","loaves","nachos","tacos","burritos","tortillas","dumplings","omelets","snacks","treats","mints","sundaes","desserts","croissants","pastries","cheesecakes","nuggets","salads","smoothies","lattes","nectarines","artichokes","hazelnuts","popsicles","peppermints","gumballs","caramels","hamburgers","clementines","pecans","cranberries","scones","wafers","zucchinis","guavas","breadsticks","fruitcakes","papayas","casseroles","barbecues","truffles","croutons","kebabs","eclairs","lentils","prawns","crepes","peppercorns","hallways","closets","floors","kitchens","barns","greenhouses","farms","archways","canyons","alleys","islands","palaces","castles","fountains","houses","streets","meadows","cliffs","villages","tents","lighthouses","hills","cabins","windows","sunsets","cottages","pyramids","stations","rivers","forests","schools","waterfalls","cities","trees","roads","doorways","icebergs","gardens","playgrounds","ponds","stadiums","windmills","igloos","skylines","fields","theaters","museums","circuses","treehouses","fences","zoos","volcanoes","glaciers","jungles","tunnels","dunes","hillsides","rooftops","orchards","worlds","storms","garages","hotels","restaurants","libraries","cinemas","bakeries","pools","buildings","skyscrapers","classrooms","stages","mansions","piers","booths","kennels","birdhouses","factories","railways","ballrooms","doors","balconies","sidewalks","runways","highways","airports","platforms","harbors","subways","canals","vineyards","aquariums","campgrounds","shipyards","stables","arches","watermills","landmarks","shorelines","fireplaces","homes","dormitories","farmhouses","courtyards","campfires","diners","backyards","barnyards","clubhouses","arenas","studios","swamps","flowerbeds","footbridges","riverbanks","lagoons","fairgrounds","snowstorms","skateparks","shipwrecks","peaks","drawbridges","festivals","plazas","lodges","yards","bays","boardwalks","resorts","streams","sunrises","tornadoes","oceans","waves","lawns","inns","patios","prairies","terraces","sandboxes","attics","driveways","fortresses","aisles","pavilions","hilltops","firehouses","doghouses","raceways","carnivals","workshops","balloons","trains","tractors","airplanes","bicycles","bikes","rafts","sailboats","tricycles","unicycles","trolleys","trucks","ships","helicopters","taxis","scooters","wagons","submarines","spaceships","motorcycles","jeeps","yachts","kayaks","tugboats","rowboats","steamboats","speedboats","blimps","shuttles","sleighs","carriages","bulldozers","minivans","pickups","engines","snowboards","surfboards","satellites","parachutes","limos","trailers","snowplows","chariots","lifeboats","houseboats","streetcars","monorails","firetrucks","steamships","motorbikes","drones","motorboats","strollers","snowmobiles","forklifts","paddleboats","hoverboards","limousines","buggies","airships","gondolas","bobsleds","locomotives","sedans","cabs","racers","abacuses","aeroplanes","alarms","artworks","awnings","binoculars","bricks","cactuses","frames","hammers","lights","paintbrushes","presents","wires","adapters","backdrops","bagpipes","barometers","bedspreads","blackboards","bobbins","branches","clothespins","containers","dice","diagrams","files","gadgets","headphones","hinges","instruments","novels","objects","packages","sunglasses","airbeds","almanacs","amulets","anoraks","antlers","balusters","bathmats","breadcrumbs","camcorders","carnations","cartwheels","catalogues","dashboards","decorations","dictionaries","foghorns","furniture","matchsticks","milkshakes","photographs","toothbrushes","vehicles","wraps","chocolates","cereals","suppers","puddings","herbs","salsas","breakfasts","crusts","crops","yogurts","squashes","beverages","greens","veggies","yolks","groceries","fillets","cashews","dogwoods","appetizers","tamales","gyros","chowders","granolas","cappuccinos","seasonings","jalapenos","sherbets","creamers","scallops","cantaloupes","parfaits","entrees","skewers","kumquats","condiments","strawberries","blackberries","sorbets","anchovies","beans","brussels","cheeses","chickpeas","crisps","dates","figs","hotdogs","marshmallows","soups","snowmen","sounds","stories","swings","slides","splashes","jokes","smiles","secrets","poems","questions","dreams","shadows","colors","picnics","ideas","specks","seasons","summers","tapes","offices","ovens","juices","motors","creeks","laundries","apartments","cribs","statues","corners","railroads","basements","lobbies","bumpers","ceilings","cedars","dryers","salons","cradles","condos","vaults","lunches","elevators","campuses","rims","shields","freezers","manors","levers","shelters","elms","circles","automobiles","gears","fabrics","pumps","arcades","bookstores","taverns","quarters","clips","buffets","doorsteps","basins","wheelchairs","warehouses","filters","cathedrals","saunas","freeways","corridors","curves","booties","sketches","podiums","videotapes","borders","twigs","kilns","garments","furnaces","futons","cubicles","panels","nozzles","pastures","surfaces","fenders","courthouses","nurseries","beepers","taxicabs","lofts","radiators","linings","tankers","boilers","axles","bookshops","pavements","horizons","cafeterias","woks","shipments","windshields","railings","plows","gourds","exits","delis","stairways","cylinders","anvils","cabanas","headlights","barriers","gulfs","products","autos","bayous","entrances","turbans","racetracks","prongs","rudders","cabooses","dugouts","pulleys","outlets","centers","sprinklers","ravines","decals","modems","residences","depots","turbines","pellets","airfields","mufflers","bungalows","farmlands","notches","hydrants","pagodas","thermostats","toothpicks","peninsulas","parlors","auditoriums","magnolias","skylights","gavels","buzzers","amplifiers","workplaces","turrets","sieves","hubcaps","wharves","gazebos","staircases","slopes","duvets","microchips","togas","appliances","lounges","coliseums","keyholes","creases","canopies","terrains","playpens","shutters","newsstands","sawmills","petunias","openings","refineries","cornfields","airways","potholes","stirrups","waterfronts","rafters","crowbars","playhouses","mussels","generators","roadways","silos","orbits","landscapes","motorcars","iceboxes","crutches","periscopes","earpieces","matchbooks","playrooms","flannels","hankies","tonics","pedestals","steeples","airlines","incubators","continents","telegraphs","pawnshops","casings","landings","hardcovers","hickories","pinholes","gearboxes","rectangles","showrooms","guardrails","penthouses","cleats","scaffolds","nutcrackers","intercoms","universes","embassies","scoreboards","geysers","turfs","airstrips","chalices","lavenders","boardrooms","gullies","harnesses","housings","washrooms","structures","harvests","ballparks","stilettos","cleansers","fisheries","gateways","doodles","tepees","gorges","sensors","steakhouses","barbershops","tassels","gliders","shamrocks","clasps","emblems","mosaics","boutiques","junipers","miniskirts","desktops","sidecars","carports","handsaws","mousetraps","knapsacks","mouthpieces","baseboards","blobs","throttles","chateaus","mandolins","pizzerias","troughs","trinkets","coastlines","bistros","kerchiefs","petticoats","circuits","handsets","geraniums","mainlands","saddlebags","treetops","annexes","turnpikes","textiles","odometers","accessories","derbies","seaports","sunroofs","terminals","headboards","joysticks","silhouettes","relics","turntables","necklines","plaids","nightshirts","motorways","citadels","fedoras","guesthouses","bullhorns","speedways","aqueducts","utensils","soundtracks","taillights","eateries","leotards","spacesuits","briars","fragments","grooves","trapezes","crosswalks","seasides","dwellings","habitats","audiotapes","grinders","junctions","watermarks","pendulums","lampposts","woodsheds","boathouses","freighters","roadsides","birdbaths","washcloths","flagstones","flagstaffs","footpaths","fixtures","handrails","tabletops","backrooms","photocopies","windowpanes","slipknots","ferryboats","receptacles","styluses","eyeglasses","marigolds","shards","walkways","floorings","corduroys","holograms","crevices","moccasins","lozenges","floorboards","assemblies","bassoons","portfolios","seashores","lunchrooms","compressors","sycamores","bungees","snowsuits","footstools","poinsettias","darkrooms","caches","pantsuits","grasslands","riggings","spyglasses","outposts","recordings","shrubberies","swirls"],"action":{"paints":"portray","painted":"portray","draws":"portray","drew":"portray","sketching":"portray","framing":"portray","films":"portray","filmed":"portray","filming":"portray","watches":"portray","outlines":"portray","outlining":"portray","finds":"portray","found":"portray","finding":"portray","reveals":"portray","revealed":"portray","revealing":"portray","studies":"portray","studying":"portray","observes":"portray","observing":"portray","traces":"portray","tracing":"portray","uncovers":"portray","uncovered":"portray","uncovering":"portray","counts":"portray","counted":"portray","counting":"portray","imagines":"portray","imagining":"portray","compares":"portray","comparing":"portray","examines":"portray","examining":"portray","notices":"portray","noticing":"portray","inspects":"portray","inspected":"portray","inspecting":"portray","decorates":"portray","decorating":"portray","copies":"portray","copying":"portray","sees":"portray","saw":"portray","seeing":"portray","collects":"all","collected":"all","collecting":"all","lifts":"all","lifted":"all","lifting":"all","hides":"all","hid":"all","hiding":"all","caught":"all","weighs":"all","weighing":"all","picks":"all","picked":"all","picking":"all","spots":"all","spotting":"all","balances":"all","balancing":"all","brings":"all","brought":"all","bringing":"all","pushes":"all","pushing":"all","chases":"all","gathers":"all","gathered":"all","carries":"all","carrying":"all","holds":"all","held":"all","holding":"all","pulled":"all","pulling":"all","passes":"all","passing":"all","follows":"all","followed":"all","following":"all","guided":"all","guarded":"all","guarding":"all","showed":"all","showing":"all","checks":"all","checking":"all","moves":"all","scoops":"all","scooped":"all","scooping":"all","admires":"all","admiring":"all","slid":"all","sliding":"all","discovers":"all","discovered":"all","discovering":"all","dodges":"all","dodging":"all","covers":"all","covered":"all","covering":"all","displays":"all","displayed":"all","displaying":"all","nudges":"all","nudging":"all","captures":"all","capturing":"all","tracked":"all","faces":"all","facing":"all","fetches":"cartoon","delivers":"cartoon","delivered":"cartoon","delivering":"cartoon","transports":"cartoon","transported":"cartoon","hauls":"cartoon","hauled":"cartoon","hauling":"cartoon","saves":"cartoon","saving":"cartoon","chooses":"cartoon","chose":"cartoon","choosing":"cartoon","touches":"things","touching":"things","taps":"things","tapped":"things","tapping":"things","bounces":"things","twirls":"things","twirled":"things","twirling":"things","grabs":"things","grabbed":"things","grabbing":"things","sweeps":"things","swept":"things","sweeping":"things","assembles":"things","assembling":"things","made":"things","making":"things","repairs":"things","repaired":"things","repairing":"things","loaded":"things","raised":"things","buys":"things","buying":"things","sprays":"things","sprayed":"things","spraying":"things","arranges":"things","arranging":"things","sorts":"things","sorted":"things","sorting":"things","piles":"things","piling":"things","flips":"things","flipped":"things","flipping":"things","wins":"things","won":"things","winning":"things","lowers":"things","lowered":"things","lowering":"things","shares":"things","sharing":"things","washing":"things","cleans":"things","cleaned":"things","cleaning":"things","freezes":"things","froze":"things","juggles":"things","throws":"things","threw":"things","throwing":"things","wears":"things","wearing":"things","floats":"things","floated":"things","colored":"things","coloring":"things","labels":"things","labeled":"things","labeling":"things","polishes":"things","polishing":"things","wheeled":"things","wheeling":"things","releases":"things","releasing":"things","took":"things","shines":"things","pocketed":"things","wipes":"things","wiping":"things","borrows":"things","borrowed":"things","borrowing":"things","mails":"things","mailed":"things","mailing":"things","invents":"things","invented":"things","inventing":"things","designs":"things","designed":"things","designing":"things","rubs":"things","rubbed":"things","rubbing":"things","sticks":"things","stuck":"things","sticking":"things","crafts":"things","crafted":"things","crafting":"things","unloads":"things","unloaded":"things","unloading":"things","exchanges":"things","exchanging":"things","dusts":"props","dusted":"props","dusting":"props","flings":"props","flung":"props","flinging":"props","sculpts":"props","sculpted":"props","sculpting":"props","waved":"props","buries":"props","twists":"props","twisted":"props","grips":"props","gripped":"props","gripping":"props","shaped":"props","glues":"props","gluing":"props","marks":"props","marked":"props","carves":"props","carving":"props","organizes":"props","organizing":"props","bends":"props","rattles":"props","stitches":"props","stitching":"props","soaks":"props","soaked":"props","soaking":"props","snaps":"props","snapped":"props","snapping":"props","scatters":"props","scattered":"props","scattering":"props","dries":"props","drying":"props","mended":"props","stores":"props","storing":"props","flattens":"props","flattened":"props","flattening":"props","stamps":"props","stamped":"props","stamping":"props","stashes":"props","stashing":"props","hoards":"props","hoarded":"props","shuffles":"props","shuffling":"props","pops":"props","popped":"props","popping":"props","scrubs":"props","scrubbed":"props","scrubbing":"props","unpacks":"props","unpacked":"props","unpacking":"props","rinses":"props","rinsing":"props","serves":"food","serving":"food","sprinkles":"food","sprinkling":"food","stirred":"food","stirring":"food","spreads":"food","spreading":"food","mixes":"food","peels":"food","peeled":"food","peeling":"food","dips":"food","dipped":"food","dipping":"food","tastes":"food","tasting":"food","ate":"food","nibbles":"food","nibbling":"food","sliced":"food","pours":"food","poured":"food","pouring":"food","bites":"food","bit":"food","grows":"food","growing":"food","sniffs":"food","sniffed":"food","roasts":"food","roasted":"food","roasting":"food","grills":"food","grilled":"food","grilling":"food","blended":"food","grates":"food","grating":"food","melted":"food","cuts":"food","cutting":"food","heats":"food","heated":"food","harvested":"food","harvesting":"food","cracks":"food","cracking":"food","steams":"food","steamed":"food","cooked":"food","grinds":"food","salted":"food","grinding":"food","boils":"food","boiled":"food","boiling":"food","chills":"food","chilling":"food","mashed":"food","cools":"food","squashing":"food","dissolves":"food","dissolving":"food","crossing":"places","navigates":"places","navigating":"places","explores":"places","views":"places","viewed":"places","viewing":"places","surveys":"places","surveyed":"places","surveying":"places","climbs":"places","climbed":"places","enters":"places","entered":"places","entering":"places","leaves":"places","left":"places","trails":"places","locates":"places","locating":"places","scales":"places","scaling":"places","flew":"vehicles","steered":"vehicles","parking":"vehicles","paddles":"vehicles","stops":"vehicles","stopped":"vehicles","stopping":"vehicles","tows":"vehicles","towing":"vehicles","lands":"vehicles","landed":"vehicles","landing":"vehicles","drove":"vehicles","driving":"vehicles","wrapped":"objects","packaging":"objects","bags":"objects","bagged":"objects","drops":"objects","dropped":"objects","dropping":"objects","grasps":"objects","grasped":"objects","grasping":"objects","tosses":"objects","tossing":"objects","shook":"objects","fixed":"objects","tidies":"objects","tidying":"objects","offers":"objects","offered":"objects","offering":"objects","pressed":"objects","traded":"objects","turns":"objects","turned":"objects","rocks":"objects","rocked":"objects","tumbles":"objects","tumbling":"objects","squeezes":"objects","squeezing":"objects","places":"objects","placing":"objects","unwraps":"objects","unwrapped":"objects","unwrapping":"objects","flicks":"objects","flicked":"objects","flicking":"objects","handles":"objects","handling":"objects","sells":"objects","sold":"objects","selling":"objects","carts":"objects","carted":"objects","rolls":"objects","rolled":"objects","swung":"objects","stacked":"objects","lays":"objects","laid":"objects","laying":"objects","tucks":"objects","tucked":"objects","tucking":"objects","shipped":"objects","shipping":"objects","launches":"objects","launching":"objects","spins":"objects","spun":"objects","dragged":"objects","dragging":"objects","orders":"objects","ordered":"objects","ordering":"objects","presented":"objects","presenting":"objects","selects":"objects","selected":"objects","selecting":"objects","returns":"objects","returned":"objects","returning":"objects","builds":"objects","built":"objects","building":"objects","shifts":"objects","shifted":"objects","shifting":"objects","parades":"objects","parading":"objects","measures":"objects","measuring":"objects","creates":"objects","creating":"objects","stretches":"objects","tilts":"objects","tilted":"objects","tilting":"objects","hoists":"objects","hoisted":"objects","hoisting":"objects","reached":"navigate","approaches":"navigate","approaching":"navigate","orbited":"navigate","orbiting":"navigate","above":"relation","below":"relation","under":"relation","beside":"relation","near":"relation","inside":"relation","outside":"relation","opposite":"relation","atop":"relation","around":"relation","behind":"relation","across":"relation","alongside":"relation","beyond":"relation","over":"relation","underneath":"relation","against":"relation","beneath":"relation","among":"relation","sketched":"portray","photographed":"portray","circled":"portray","catching":"all","guards":"all","transporting":"cartoon","makes":"things","loads":"things","loading":"things","raising":"things","pockets":"things","pocketing":"things","mending":"props","blending":"food","melts":"food","heating":"food","salts":"food","salting":"food","cooling":"food","squashed":"food","crossed":"places","leaving":"places","trailed":"places","trailing":"places","packaged":"objects","fixing":"objects","pressing":"objects","reaching":"navigate","accepts":"all","accepted":"all","accepting":"all","acquires":"all","acquiring":"all","adds":"all","added":"all","adding":"all","adjusts":"all","adjusted":"all","adjusting":"all","advertises":"all","advertising":"all","adores":"all","adoring":"all","auctions":"all","auctioning":"all","boxed":"all","boxing":"all","brushes":"all","brushing":"all","classifies":"all","classifying":"all","colours":"all","combines":"all","combining":"all","donates":"all","donating":"all","exhibits":"all","exhibited":"all","exhibiting":"all","helps":"all","helped":"all","helping":"all","keeps":"all","keeping":"all","loved":"all","loving":"all","manages":"all","managing":"all","needs":"all","needed":"all","needing":"all","owns":"all","owned":"all","owning":"all","prepares":"all","preparing":"all","protects":"all","protected":"all","protecting":"all","receives":"all","receiving":"all","recovers":"all","recovered":"all","recovering":"all","recycles":"all","recycling":"all","removes":"all","removing":"all","rents":"all","rented":"all","renting":"all","replaces":"all","replacing":"all","rescues":"all","rescuing":"all","restores":"all","restoring":"all","supports":"all","supported":"all","supporting":"all","tests":"all","tested":"all","treasured":"all","treasuring":"all","uses":"all","using":"all","wants":"all","wanting":"all","animates":"portray","animating":"portray","applauds":"portray","applauded":"portray","applauding":"portray","appreciates":"portray","appreciating":"portray","assesses":"portray","assessing":"portray","avoids":"portray","avoided":"portray","avoiding":"portray","browses":"portray","browsing":"portray","catalogued":"portray","cataloguing":"portray","celebrates":"portray","celebrating":"portray","charting":"portray","contemplates":"portray","describes":"portray","describing":"portray","detects":"portray","detected":"portray","detecting":"portray","documents":"portray","documented":"portray","documenting":"portray","envisions":"portray","envisioned":"portray","envisioning":"portray","glimpses":"portray","glimpsing":"portray","highlights":"portray","highlighted":"portray","highlighting":"portray","identifies":"portray","identifying":"portray","illustrates":"portray","illustrating":"portray","introduces":"portray","introducing":"portray","mentions":"portray","mentioned":"portray","mentioning":"portray","models":"portray","modeled":"portray","modeling":"portray","names":"portray","naming":"portray","pictured":"portray","picturing":"portray","pinpoints":"portray","pinpointed":"portray","pinpointing":"portray","praises":"portray","prefers":"portray","preferred":"portray","preferring":"portray","printing":"portray","recognises":"portray","recognising":"portray","recorded":"portray","recording":"portray","remembers":"portray","remembered":"portray","remembering":"portray","reviews":"portray","reviewed":"portray","reviewing":"portray","scans":"portray","scanned":"portray","scanning":"portray","searches":"portray","searching":"portray","senses":"portray","sensing":"portray","visits":"portray","visited":"portray","visiting":"portray","welcomes":"portray","bundles":"objects","bundling":"objects","fastens":"objects","fastened":"objects","fastening":"objects","positions":"objects","positioned":"objects","positioning":"objects","rearranges":"objects","rearranging":"objects","rebuilds":"objects","rebuilding":"objects","redecorates":"objects","redecorating":"objects","reloads":"objects","reloaded":"objects","reloading":"objects","reshapes":"objects","reshaping":"objects","rotates":"objects","suspends":"objects","suspended":"objects","suspending":"objects","tying":"objects"},"target":{"dolls":"thing","rainbows":"thing","pencils":"thing","marbles":"thing","toys":"thing","stickers":"thing","cups":"thing","clocks":"thing","ribbons":"thing","rings":"thing","keys":"thing","lamps":"thing","masks":"thing","shoes":"thing","hats":"thing","coins":"thing","notebooks":"thing","whiteboards":"thing","flowers":"thing","guitars":"thing","shells":"thing","drums":"thing","gifts":"thing","books":"thing","crowns":"thing","gloves":"thing","kites":"thing","plates":"thing","feathers":"thing","barrels":"thing","cameras":"thing","scarves":"thing","brooms":"thing","trophies":"thing","skateboards":"thing","lanterns":"thing","spoons":"thing","socks":"thing","letters":"thing","bottles":"thing","bathtubs":"thing","forks":"thing","chalkboards":"thing","benches":"thing","kettles":"thing","balls":"thing","lids":"thing","bows":"thing","curtains":"thing","chairs":"thing","combs":"thing","horns":"thing","umbrellas":"thing","frisbees":"thing","disks":"thing","beanbags":"thing","medals":"thing","telescopes":"thing","helmets":"thing","puppets":"thing","blankets":"thing","pianos":"thing","boomerangs":"thing","jars":"thing","whistles":"thing","teddies":"thing","backpacks":"thing","cords":"thing","diamonds":"thing","jackets":"thing","boxes":"thing","teapots":"thing","ladders":"thing","mugs":"thing","vases":"thing","candles":"thing","violins":"thing","microphones":"thing","sweaters":"thing","badges":"thing","snowflakes":"thing","trumpets":"thing","gemstones":"thing","matchboxes":"thing","posters":"thing","mittens":"thing","fireworks":"thing","springs":"place","tickets":"thing","maps":"thing","pots":"thing","bubbles":"thing","fireflies":"thing","buckets":"thing","treasures":"thing","moons":"thing","snowballs":"thing","flags":"thing","pictures":"thing","papers":"thing","crayons":"thing","mirrors":"thing","jewels":"thing","rulers":"thing","cookbooks":"thing","telephones":"thing","calendars":"thing","schoolbags":"thing","erasers":"thing","pens":"thing","roses":"thing","puzzles":"thing","games":"thing","hoops":"thing","sandcastles":"thing","skates":"thing","skis":"ride","prizes":"thing","magnets":"thing","squares":"thing","triangles":"thing","stripes":"thing","cubes":"thing","pinwheels":"thing","streamers":"thing","wands":"thing","baseballs":"thing","basketballs":"thing","footballs":"thing","flutes":"thing","charms":"thing","shovels":"thing","banners":"thing","sparklers":"thing","ornaments":"thing","compasses":"thing","torches":"thing","flashlights":"thing","nets":"thing","drumsticks":"thing","necklaces":"thing","sails":"thing","spinners":"thing","patches":"thing","mazes":"thing","padlocks":"thing","canes":"thing","dominoes":"thing","volleyballs":"thing","pennants":"thing","catapults":"thing","propellers":"thing","diplomas":"thing","sandals":"thing","sneakers":"thing","laces":"thing","shoelaces":"thing","coats":"thing","skirts":"thing","suits":"thing","ties":"thing","aprons":"thing","vests":"thing","belts":"thing","zippers":"thing","sleeves":"thing","collars":"thing","raincoats":"thing","purses":"thing","suitcases":"thing","wallets":"thing","baskets":"thing","handbags":"thing","uniforms":"thing","bracelets":"thing","brooches":"thing","headbands":"thing","buckles":"thing","fans":"thing","tiaras":"thing","ponchos":"thing","beanies":"thing","bathrobes":"thing","hairpins":"thing","visors":"thing","blazers":"thing","outfits":"thing","neckties":"thing","blouses":"thing","swimsuits":"thing","cardigans":"thing","tuxedos":"thing","turtlenecks":"thing","tutus":"thing","bandanas":"thing","sundresses":"thing","dishes":"thing","saucers":"thing","glasses":"thing","cartons":"thing","straws":"thing","napkins":"thing","sponges":"thing","ladles":"thing","pitchers":"thing","cushions":"thing","sheets":"thing","quilts":"thing","paintings":"thing","photos":"thing","rakes":"thing","dusters":"thing","radios":"thing","bulbs":"thing","drawings":"thing","portraits":"thing","magazines":"thing","newspapers":"thing","markers":"thing","postcards":"thing","parcels":"thing","bookmarks":"thing","sketchbooks":"thing","lenses":"thing","laptops":"thing","keyboards":"thing","batteries":"thing","lightbulbs":"thing","harps":"thing","cellos":"thing","tambourines":"thing","saxophones":"thing","banjos":"thing","fiddles":"thing","ukuleles":"thing","records":"thing","pipes":"thing","threads":"thing","horseshoes":"thing","storybooks":"thing","anchors":"thing","passports":"thing","chessboards":"thing","tokens":"thing","stopwatches":"thing","armbands":"thing","batons":"thing","wishbones":"thing","lasers":"thing","paintboxes":"thing","megaphones":"thing","lunchboxes":"thing","scrolls":"thing","clipboards":"thing","cowbells":"thing","harmonicas":"thing","canvases":"thing","toolboxes":"thing","accordions":"thing","teaspoons":"thing","bonnets":"thing","clarinets":"thing","stoves":"thing","pillowcases":"thing","stereos":"thing","wardrobes":"thing","saddles":"thing","briefcases":"thing","diaries":"thing","vacuums":"thing","wrenches":"thing","dishcloths":"thing","nutshells":"thing","hairbrushes":"thing","chopsticks":"thing","cables":"thing","saltshakers":"thing","blueprints":"thing","textbooks":"thing","lockets":"thing","doorbells":"thing","goblets":"thing","tablecloths":"thing","hairdryers":"thing","flasks":"thing","computers":"thing","keychains":"thing","bouquets":"thing","kazoos":"thing","snowglobes":"thing","spotlights":"thing","spatulas":"thing","recorders":"thing","menus":"thing","hangers":"thing","billboards":"thing","sculptures":"thing","plugs":"thing","reels":"thing","tripods":"thing","crates":"thing","envelopes":"thing","teacups":"thing","trampolines":"thing","seesaws":"thing","sofas":"thing","couches":"thing","beds":"thing","carpets":"thing","fridges":"thing","sinks":"thing","cabinets":"thing","drawers":"thing","shelves":"thing","doorknobs":"thing","tubs":"thing","bins":"thing","televisions":"thing","screens":"thing","mailboxes":"thing","armchairs":"thing","mattresses":"thing","seats":"thing","easels":"thing","machines":"thing","hammocks":"thing","dartboards":"thing","kiosks":"thing","bookshelves":"thing","bookcases":"thing","baths":"thing","dressers":"thing","jukeboxes":"thing","typewriters":"thing","birdcages":"thing","dishwashers":"thing","cupboards":"thing","mowers":"thing","counters":"thing","chandeliers":"thing","poles":"thing","flagpoles":"thing","treadmills":"thing","carousels":"thing","steps":"thing","sunflowers":"thing","violets":"thing","lilies":"thing","orchids":"thing","daffodils":"thing","poppies":"thing","dandelions":"thing","bluebells":"thing","blossoms":"thing","petals":"thing","bushes":"thing","ferns":"thing","logs":"thing","vines":"thing","clovers":"thing","palms":"thing","oaks":"thing","maples":"thing","hedges":"thing","shrubs":"thing","beehives":"thing","webs":"thing","eggshells":"thing","seashells":"thing","pearls":"thing","pebbles":"thing","gems":"thing","rubies":"thing","emeralds":"thing","sapphires":"thing","fossils":"thing","boulders":"thing","pinecones":"thing","comets":"thing","meteors":"thing","asteroids":"thing","puddles":"thing","haystacks":"thing","flowerpots":"thing","seedlings":"thing","plants":"thing","snowdrops":"thing","birches":"thing","footprints":"thing","spirals":"thing","lotuses":"thing","droplets":"thing","snowdrifts":"thing","anthills":"thing","crescents":"thing","roots":"thing","fireballs":"thing","buttercups":"thing","tulips":"thing","rainclouds":"thing","raindrops":"thing","crystals":"thing","corals":"thing","daisies":"thing","suns":"thing","colorings":"thing","paperclips":"thing","movies":"thing","notes":"thing","trays":"thing","chimneys":"thing","timers":"thing","antennas":"thing","blenders":"thing","costumes":"thing","lipsticks":"thing","softballs":"thing","headsets":"thing","stockings":"thing","thrones":"thing","drills":"thing","microscopes":"thing","jigsaws":"thing","binders":"thing","sweatshirts":"thing","cassettes":"thing","trombones":"thing","keypads":"thing","paperbacks":"thing","murals":"thing","scrapbooks":"thing","platters":"thing","figurines":"thing","hourglasses":"thing","wreaths":"thing","stencils":"thing","souvenirs":"thing","shawls":"thing","anklets":"thing","staplers":"thing","snorkels":"thing","dumbbells":"thing","mailbags":"thing","parkas":"thing","jumpsuits":"thing","overcoats":"thing","sundials":"thing","fishbowls":"thing","icicles":"thing","bugles":"thing","thermoses":"thing","beachballs":"thing","kimonos":"thing","oboes":"thing","bangles":"thing","towels":"thing","jerseys":"thing","folders":"thing","albums":"thing","printers":"thing","atlases":"thing","gowns":"thing","calculators":"thing","gongs":"thing","coasters":"thing","dollhouses":"thing","medallions":"thing","doormats":"thing","wristbands":"thing","dustpans":"thing","bongos":"thing","saucepans":"thing","lampshades":"thing","broomsticks":"thing","barbells":"thing","flapjacks":"thing","handbells":"thing","magnifiers":"thing","rollers":"thing","shoeboxes":"thing","canteens":"thing","projectors":"thing","faucets":"thing","earphones":"thing","canisters":"thing","satchels":"thing","handlebars":"thing","beakers":"thing","beanstalks":"thing","carrots":"food","cherries":"food","apples":"food","oranges":"food","donuts":"food","potatoes":"food","pumpkins":"food","grapes":"food","bagels":"food","pizzas":"food","cookies":"food","pancakes":"food","tomatoes":"food","lemonades":"food","berries":"food","avocados":"food","meatballs":"food","onions":"food","lemons":"food","blueberries":"food","watermelons":"food","peaches":"food","muffins":"food","cupcakes":"food","sandwiches":"food","waffles":"food","jellybeans":"food","burgers":"food","coconuts":"food","peppers":"food","mangoes":"food","lollipops":"food","pineapples":"food","pretzels":"food","cucumbers":"food","melons":"food","pistachios":"food","eggs":"food","raspberries":"food","apricots":"food","raisins":"food","tangerines":"food","grapefruits":"food","currants":"food","olives":"food","pickles":"food","radishes":"food","turnips":"food","cabbages":"food","mushrooms":"food","peanuts":"food","walnuts":"food","chestnuts":"food","almonds":"food","acorns":"food","fruits":"food","vegetables":"food","seeds":"food","biscuits":"food","brownies":"food","tarts":"food","loaves":"food","nachos":"food","tacos":"food","burritos":"food","tortillas":"food","dumplings":"food","omelets":"food","snacks":"food","treats":"food","mints":"food","sundaes":"food","desserts":"food","croissants":"food","pastries":"food","cheesecakes":"food","nuggets":"food","salads":"food","smoothies":"food","lattes":"food","nectarines":"food","artichokes":"food","hazelnuts":"food","popsicles":"food","peppermints":"food","gumballs":"food","caramels":"food","hamburgers":"food","clementines":"food","pecans":"food","cranberries":"food","scones":"food","wafers":"food","zucchinis":"food","guavas":"food","breadsticks":"food","fruitcakes":"food","papayas":"food","casseroles":"food","barbecues":"food","truffles":"food","croutons":"food","kebabs":"food","eclairs":"food","lentils":"food","prawns":"food","crepes":"food","peppercorns":"food","hallways":"place","closets":"place","floors":"place","kitchens":"place","barns":"place","greenhouses":"place","farms":"place","archways":"place","canyons":"place","alleys":"place","islands":"place","palaces":"place","castles":"place","fountains":"place","houses":"place","streets":"place","meadows":"place","cliffs":"place","villages":"place","tents":"place","lighthouses":"place","hills":"place","cabins":"place","windows":"place","sunsets":"place","cottages":"place","pyramids":"place","stations":"place","rivers":"place","forests":"place","schools":"place","waterfalls":"place","cities":"place","trees":"place","roads":"place","doorways":"place","icebergs":"place","gardens":"place","playgrounds":"place","ponds":"place","stadiums":"place","windmills":"place","igloos":"place","skylines":"place","fields":"place","theaters":"place","museums":"place","circuses":"place","treehouses":"place","fences":"place","zoos":"place","volcanoes":"place","glaciers":"place","jungles":"place","tunnels":"place","dunes":"place","hillsides":"place","rooftops":"place","orchards":"place","worlds":"place","storms":"place","garages":"place","hotels":"place","restaurants":"place","libraries":"place","cinemas":"place","bakeries":"place","pools":"place","buildings":"place","skyscrapers":"place","classrooms":"place","stages":"place","mansions":"place","piers":"place","booths":"place","kennels":"place","birdhouses":"place","factories":"place","railways":"place","ballrooms":"place","doors":"place","balconies":"place","sidewalks":"place","runways":"place","highways":"place","airports":"place","platforms":"place","harbors":"place","subways":"place","canals":"place","vineyards":"place","aquariums":"place","campgrounds":"place","shipyards":"place","stables":"place","arches":"place","watermills":"place","landmarks":"place","shorelines":"place","fireplaces":"place","homes":"place","dormitories":"place","farmhouses":"place","courtyards":"place","campfires":"place","diners":"place","backyards":"place","barnyards":"place","clubhouses":"place","arenas":"place","studios":"place","swamps":"place","flowerbeds":"place","footbridges":"place","riverbanks":"place","lagoons":"place","fairgrounds":"place","snowstorms":"place","skateparks":"place","shipwrecks":"place","peaks":"place","drawbridges":"place","festivals":"place","plazas":"place","lodges":"place","yards":"place","bays":"place","boardwalks":"place","resorts":"place","streams":"place","sunrises":"place","tornadoes":"place","oceans":"place","waves":"place","lawns":"place","inns":"place","patios":"place","prairies":"place","terraces":"place","sandboxes":"place","attics":"place","driveways":"place","fortresses":"place","aisles":"place","pavilions":"place","hilltops":"place","firehouses":"place","doghouses":"place","raceways":"place","carnivals":"place","workshops":"place","balloons":"ride","trains":"ride","tractors":"ride","airplanes":"ride","bicycles":"ride","bikes":"ride","rafts":"ride","sailboats":"ride","tricycles":"ride","unicycles":"ride","trolleys":"ride","trucks":"ride","ships":"ride","helicopters":"ride","taxis":"ride","scooters":"ride","wagons":"ride","submarines":"ride","spaceships":"ride","motorcycles":"ride","jeeps":"ride","yachts":"ride","kayaks":"ride","tugboats":"ride","rowboats":"ride","steamboats":"ride","speedboats":"ride","blimps":"ride","shuttles":"ride","sleighs":"ride","carriages":"ride","bulldozers":"ride","minivans":"ride","pickups":"ride","engines":"ride","snowboards":"ride","surfboards":"ride","satellites":"ride","parachutes":"ride","limos":"ride","trailers":"ride","snowplows":"ride","chariots":"ride","lifeboats":"ride","houseboats":"ride","streetcars":"ride","monorails":"ride","firetrucks":"ride","steamships":"ride","motorbikes":"ride","drones":"ride","motorboats":"ride","strollers":"ride","snowmobiles":"ride","forklifts":"ride","paddleboats":"ride","hoverboards":"ride","limousines":"ride","buggies":"ride","airships":"ride","gondolas":"ride","bobsleds":"ride","locomotives":"ride","sedans":"ride","cabs":"ride","racers":"ride","abacuses":"thing","aeroplanes":"ride","alarms":"thing","artworks":"thing","awnings":"thing","binoculars":"thing","bricks":"thing","cactuses":"thing","frames":"thing","hammers":"thing","lights":"thing","paintbrushes":"thing","presents":"thing","wires":"thing","adapters":"thing","backdrops":"thing","bagpipes":"thing","barometers":"thing","bedspreads":"thing","blackboards":"thing","bobbins":"thing","branches":"thing","clothespins":"thing","containers":"thing","dice":"thing","diagrams":"thing","files":"thing","gadgets":"thing","headphones":"thing","hinges":"thing","instruments":"thing","novels":"thing","objects":"thing","packages":"thing","sunglasses":"thing","airbeds":"thing","almanacs":"thing","amulets":"thing","anoraks":"thing","antlers":"thing","balusters":"thing","bathmats":"thing","breadcrumbs":"thing","camcorders":"thing","carnations":"thing","cartwheels":"thing","catalogues":"thing","dashboards":"thing","decorations":"thing","dictionaries":"thing","foghorns":"thing","furniture":"thing","matchsticks":"thing","milkshakes":"food","photographs":"thing","toothbrushes":"thing","vehicles":"ride","wraps":"food","chocolates":"food","cereals":"food","suppers":"food","puddings":"food","herbs":"food","salsas":"food","breakfasts":"food","crusts":"food","crops":"food","yogurts":"food","squashes":"food","beverages":"food","greens":"food","veggies":"food","yolks":"food","groceries":"food","fillets":"food","cashews":"food","dogwoods":"food","appetizers":"food","tamales":"food","gyros":"food","chowders":"food","granolas":"food","cappuccinos":"food","seasonings":"food","jalapenos":"food","sherbets":"food","creamers":"food","scallops":"food","cantaloupes":"food","parfaits":"food","entrees":"food","skewers":"food","kumquats":"food","condiments":"food","strawberries":"food","blackberries":"food","sorbets":"food","anchovies":"food","beans":"food","brussels":"food","cheeses":"food","chickpeas":"food","crisps":"food","dates":"food","figs":"food","hotdogs":"food","marshmallows":"food","soups":"food","snowmen":"thing","sounds":"thing","stories":"thing","swings":"thing","slides":"thing","splashes":"thing","jokes":"thing","smiles":"thing","secrets":"thing","poems":"thing","questions":"thing","dreams":"thing","shadows":"thing","colors":"thing","picnics":"thing","ideas":"thing","specks":"thing","seasons":"thing","summers":"thing","tapes":"thing","offices":"place","ovens":"thing","juices":"thing","motors":"thing","creeks":"place","laundries":"place","apartments":"place","cribs":"thing","statues":"thing","corners":"thing","railroads":"thing","basements":"place","lobbies":"place","bumpers":"thing","ceilings":"thing","cedars":"thing","dryers":"thing","salons":"place","cradles":"thing","condos":"place","vaults":"thing","lunches":"thing","elevators":"thing","campuses":"place","rims":"thing","shields":"thing","freezers":"thing","manors":"place","levers":"thing","shelters":"thing","elms":"thing","circles":"thing","automobiles":"ride","gears":"thing","fabrics":"thing","pumps":"thing","arcades":"place","bookstores":"place","taverns":"place","quarters":"thing","clips":"thing","buffets":"thing","doorsteps":"place","basins":"thing","wheelchairs":"thing","warehouses":"place","filters":"thing","cathedrals":"place","saunas":"thing","freeways":"place","corridors":"place","curves":"thing","booties":"thing","sketches":"thing","podiums":"thing","videotapes":"thing","borders":"place","twigs":"thing","kilns":"thing","garments":"thing","furnaces":"thing","futons":"thing","cubicles":"thing","panels":"thing","nozzles":"thing","pastures":"place","surfaces":"thing","fenders":"thing","courthouses":"place","nurseries":"place","beepers":"thing","taxicabs":"ride","lofts":"place","radiators":"thing","linings":"thing","tankers":"ride","boilers":"thing","axles":"thing","bookshops":"thing","pavements":"thing","horizons":"thing","cafeterias":"thing","woks":"thing","shipments":"thing","windshields":"thing","railings":"thing","plows":"thing","gourds":"thing","exits":"place","delis":"thing","stairways":"place","cylinders":"thing","anvils":"thing","cabanas":"place","headlights":"thing","barriers":"thing","gulfs":"place","products":"thing","autos":"ride","bayous":"place","entrances":"place","turbans":"thing","racetracks":"place","prongs":"thing","rudders":"thing","cabooses":"thing","dugouts":"place","pulleys":"thing","outlets":"thing","centers":"place","sprinklers":"thing","ravines":"place","decals":"thing","modems":"thing","residences":"place","depots":"place","turbines":"thing","pellets":"thing","airfields":"place","mufflers":"thing","bungalows":"place","farmlands":"place","notches":"thing","hydrants":"thing","pagodas":"place","thermostats":"thing","toothpicks":"thing","peninsulas":"place","parlors":"place","auditoriums":"place","magnolias":"thing","skylights":"thing","gavels":"thing","buzzers":"thing","amplifiers":"thing","workplaces":"place","turrets":"thing","sieves":"thing","hubcaps":"thing","wharves":"place","gazebos":"place","staircases":"place","slopes":"place","duvets":"thing","microchips":"thing","togas":"thing","appliances":"thing","lounges":"place","coliseums":"place","keyholes":"thing","creases":"thing","canopies":"thing","terrains":"thing","playpens":"thing","shutters":"thing","newsstands":"place","sawmills":"place","petunias":"thing","openings":"thing","refineries":"place","cornfields":"place","airways":"place","potholes":"thing","stirrups":"thing","waterfronts":"place","rafters":"thing","crowbars":"thing","playhouses":"thing","mussels":"thing","generators":"thing","roadways":"place","silos":"thing","orbits":"thing","landscapes":"place","motorcars":"ride","iceboxes":"thing","crutches":"thing","periscopes":"thing","earpieces":"thing","matchbooks":"thing","playrooms":"place","flannels":"thing","hankies":"thing","tonics":"thing","pedestals":"thing","steeples":"place","airlines":"thing","incubators":"thing","continents":"place","telegraphs":"thing","pawnshops":"place","casings":"thing","landings":"thing","hardcovers":"thing","hickories":"thing","pinholes":"thing","gearboxes":"thing","rectangles":"thing","showrooms":"place","guardrails":"thing","penthouses":"place","cleats":"thing","scaffolds":"thing","nutcrackers":"thing","intercoms":"thing","universes":"place","embassies":"place","scoreboards":"thing","geysers":"thing","turfs":"thing","airstrips":"place","chalices":"thing","lavenders":"thing","boardrooms":"place","gullies":"place","harnesses":"thing","housings":"thing","washrooms":"place","structures":"thing","harvests":"thing","ballparks":"place","stilettos":"thing","cleansers":"thing","fisheries":"place","gateways":"place","doodles":"thing","tepees":"thing","gorges":"place","sensors":"thing","steakhouses":"place","barbershops":"place","tassels":"thing","gliders":"ride","shamrocks":"thing","clasps":"thing","emblems":"thing","mosaics":"thing","boutiques":"place","junipers":"thing","miniskirts":"thing","desktops":"thing","sidecars":"ride","carports":"place","handsaws":"thing","mousetraps":"thing","knapsacks":"thing","mouthpieces":"thing","baseboards":"thing","blobs":"thing","throttles":"thing","chateaus":"place","mandolins":"thing","pizzerias":"place","troughs":"thing","trinkets":"thing","coastlines":"place","bistros":"place","kerchiefs":"thing","petticoats":"thing","circuits":"thing","handsets":"thing","geraniums":"thing","mainlands":"place","saddlebags":"thing","treetops":"thing","annexes":"place","turnpikes":"place","textiles":"thing","odometers":"thing","accessories":"thing","derbies":"thing","seaports":"place","sunroofs":"thing","terminals":"place","headboards":"thing","joysticks":"thing","silhouettes":"thing","relics":"thing","turntables":"thing","necklines":"thing","plaids":"thing","nightshirts":"thing","motorways":"place","citadels":"place","fedoras":"thing","guesthouses":"place","bullhorns":"thing","speedways":"place","aqueducts":"place","utensils":"thing","soundtracks":"thing","taillights":"thing","eateries":"place","leotards":"thing","spacesuits":"thing","briars":"thing","fragments":"thing","grooves":"thing","trapezes":"thing","crosswalks":"place","seasides":"place","dwellings":"place","habitats":"place","audiotapes":"thing","grinders":"thing","junctions":"place","watermarks":"thing","pendulums":"thing","lampposts":"thing","woodsheds":"place","boathouses":"place","freighters":"ride","roadsides":"place","birdbaths":"thing","washcloths":"thing","flagstones":"thing","flagstaffs":"thing","footpaths":"place","fixtures":"thing","handrails":"thing","tabletops":"thing","backrooms":"place","photocopies":"thing","windowpanes":"thing","slipknots":"thing","ferryboats":"ride","receptacles":"thing","styluses":"thing","eyeglasses":"thing","marigolds":"thing","shards":"thing","walkways":"place","floorings":"thing","corduroys":"thing","holograms":"thing","crevices":"thing","moccasins":"thing","lozenges":"thing","floorboards":"thing","assemblies":"thing","bassoons":"thing","portfolios":"thing","seashores":"place","lunchrooms":"place","compressors":"thing","sycamores":"thing","bungees":"thing","snowsuits":"thing","footstools":"thing","poinsettias":"thing","darkrooms":"place","caches":"thing","pantsuits":"thing","grasslands":"place","riggings":"thing","spyglasses":"thing","outposts":"place","recordings":"thing","shrubberies":"thing","swirls":"thing"},"pairs":{"cast":["all","cartoon","life","navigate","portray","relation"],"thing":["all","cartoon","objects","portray","props","relation","things"],"food":["all","cartoon","food","objects","portray","props","relation","things"],"ride":["all","cartoon","navigate","objects","portray","relation","things","vehicles"],"place":["navigate","places","portray","relation"],"mass":["relation"]}};
+    const FUNNY = {"adj1":["smelly","soggy","crusty","sweaty","gassy","wobbly","greasy","chunky","itchy","squeaky","squishy","droopy","moldy","clammy","grumpy","stinky","lumpy","flabby","slimy","stumpy","goofy","wonky","dizzy","groggy","cranky","frizzy","fuzzy","scruffy","snorty","burpy","sloppy","mushy","goopy","sticky","oily","dusty","rusty","musty","funky","spunky","cheeky","kooky","wacky","zany","loopy","dotty","potty","batty","nutty","barmy","daft","bonkers","chubby","tubby","pudgy","plump","squat","lanky","gangly","gawky","klutzy","clumsy","fumbling","bumbling","mumbling","grumbling","tumbling","waddling","jiggling","wiggling","giggling","snickering","chortling","wheezing","sneezing","snoring","drooling","slobbering","honking","tooting","blobby","knobby","slobby","snobby","crabby","shabby","scabby","gabby","blabby","yappy","sappy","zappy","snappy","scrappy","nappy","slappy","flappy","clappy","tacky","whacky","quacky","yucky","mucky","plucky","clucky","dorky","porky","corky","forky","gorky","nerdy","wordy","sturdy","burly","curly","surly","gnarly","snarly","prickly","tickly","wrinkly","crinkly","twinkly","sparkly","wiggled","jiggled","boggled","goggled","muddled","puddled","cuddled","fuddled","befuddled","rumbled","jumbled","stumbled","crumbled","grumbled","bumbled","mumbled","silly","chilly","frilly","hilly","willy","nil","daffy","taffy","puffy","stuffy","scuffy","huffy","muffy","fluffy","gruffy","snuffy","bluffy","chuffy","breezy","cheesy","wheezy","sneezy","sleazy","queasy","greased","frazzled","dazzled","razzled","bedazzled","bamboozled","flummoxed","kerfuffled","disheveled","rumpled","crumpled","trampled","garbled","marbled","warbled","gobsmacked","lopsided","cockamamie","codswallop","absurd","bizarre","peculiar","ridiculous","preposterous","ludicrous","outlandish","mischievous","rascally","roguish","impish","elfish","devilish","fiendish","ghoulish","foolish","mulish","sheepish","oafish","boorish","clownish","freakish","squeamish","skittish","fidgety","jittery","slippery","slithery","blustery","flustery","spongy","grungy","scroungy"],"subj":["granny","man","goblin","walrus","plumber","toddler","uncle","wizard","llama","hamster","pirate","pigeon","clown","yeti","ferret","dentist","butler","troll","moose","gremlin","goose","badger","wombat","platypus","pelican","penguin","baboon","gibbon","raccoon","possum","weasel","meerkat","narwhal","manatee","capybara","alpaca","iguana","chameleon","flamingo","toucan","ostrich","emu","kiwi","dodo","puffin","seagull","rooster","turkey","duckling","gosling","piglet","warthog","hippo","rhino","giraffe","aardvark","anteater","sloth","lemur","orangutan","gorilla","chimp","monkey","donkey","mule","yak","bison","buffalo","camel","hedgehog","porcupine","squirrel","chipmunk","beaver","otter","skunk","mole","vole","shrew","gerbil","gopher","marmot","groundhog","armadillo","pangolin","octopus","squid","lobster","crab","shrimp","clam","oyster","snail","slug","worm","beetle","cricket","mantis","bumblebee","hornet","mosquito","gnat","flea","louse","moth","caterpillar","tadpole","toad","frog","newt","gecko","lizard","alligator","crocodile","tortoise","turtle","goldfish","catfish","pufferfish","blobfish","grandpa","auntie","cousin","nephew","niece","inlaw","neighbor","landlord","barber","butcher","baker","grocer","tailor","cobbler","janitor","mailman","milkman","taxman","chef","waiter","barista","bouncer","juggler","acrobat","mime","jester","magician","hypnotist","ventriloquist","yodeler","bagpiper","drummer","tubaist","kazooist","crooner","diva","maestro","professor","headmaster","librarian","accountant","actuary","bureaucrat","politician","mayor","sheriff","constable","umpire","referee","coach","wrestler","sumo","boxer","golfer","bowler","curler","skier","surfer","diver","sailor","captain","admiral","viking","knight","squire","peasant","monk","friar","hermit","nomad","cowboy","bandit","outlaw","rascal","scoundrel","buffoon","nincompoop","dingbat","numbskull","knucklehead","dunce","goofball","oddball","screwball","meatball","butterball","slob","couchpotato","nerd","geek","dork","twerp","squirt","shrimpster","geezer","codger","curmudgeon","crone","ogre","sasquatch"],"verb":["flicks","bonks","sniffs","yeets","burps","slaps","pokes","licks","squishes","wiggles","honks","toots","smacks","jiggles","flings","tickles","drops","chews","hugs","whacks","boops","bops","clonks","plonks","zonks","conks","donks","blasts","splats","squelches","squashes","smushes","mashing","crushes","crunches","munches","chomps","gobbles","guzzles","slurps","gulps","belches","hiccups","sneezes","wheezes","snorts","grunts","groans","moans","whines","yelps","yaps","barks","meows","moos","oinks","quacks","clucks","gobbling","cackles","giggles","chuckles","snickers","guffaws","chortles","howls","shrieks","squeals","squeaks","peeps","chirps","croaks","ribbits","buzzes","hisses","spits","drools","slobbers","dribbling","splashes","splatters","sprays","squirts","oozes","drips","plops","flops","kerplunks","thumps","bumps","clumps","stumps","stomps","romps","chomping","prances","dances","boogies","shimmies","shakes","quakes","wobbles","bobbles","hobbles","totters","teeters","tumbles","fumbles","bumbles","stumbles","trips","slips","skids","slides","glides","zooms","zips","zaps","zings","boings","bounces","pounces","flounces","trounces","jounces","leaps","hops","skips","jumps","vaults","catapults","launches","hurls","chucks","tosses","lobs","heaves","hoists","yanks","tugs","pulls","pushes","shoves","nudges","budges","prods","jabs","poking","pinches","tweaks","twists","tangles","wrangles","juggles","smuggles","snuggles","cuddles","huddles","puddles","muddles","scratches","itches","scuffs","stuffs","puffs","huffs","snuffs","fluffs","bluffs","muffs","dunks","plunks","clunks","flunks","skunks","spunks","swats","splashing","smears","schmears","dabs","globs","slobs","bobs","nabs","grabs","snags","snatches","clutches","hoards","steals","swipes","pilfers","filches","pinching","swindles","bamboozles","hornswoggles","outwits","pranks"],"adj2":["big","hairy","moist","giant","tiny","massive","micro","jumbo","mega","ultra","super","hyper","turbo","cosmic","atomic","nuclear","radioactive","toxic","hazardous","dubious","suspicious","questionable","cursed","haunted","possessed","enchanted","bewitched","magical","mystical","legendary","mythical","epic","glorious","majestic","regal","royal","posh","fancy","swanky","ritzy","boujee","classy","sassy","brassy","grassy","mossy","bossy","flossy","glossy","saucy","spicy","zesty","zippy","peppy","nippy","drippy","trippy","hippy","skippy","flippy","slippy","grippy","sniffy","whiffy","spiffy","jiffy","miffy","stiffy","wiffy","piffy","juicy","gooey","chewy","gluey","blooey","phooey","fluey","dewy","stewy","brewy","salty","malty","faulty","sour","bitter","sweet","tart","stale","rancid","putrid","rotten","spoiled","fermented","pickled","curdled","congealed","gelatinous","viscous","soapy","buttery","lukewarm","tepid","steaming","sizzling","bubbling","foaming","frothy","fizzy","flat","deflated","inflated","bloated","swollen","bulging","bursting","overflowing","oozing","seeping","leaking","dripping","soaked","drenched","muddy","damp","humid","muggy","boggy","foggy","brawny","froggy","doggy","hoggy","shaggy","baggy","saggy","naggy","craggy","scraggy","laggy","waggy","shriveled","bushy","tufted","bristly","stubbly","bearded","mustachioed","bald","balding","shiny","glittery","sparkling","neon","fluorescent","glowing","blinking","flashing","spinning","whirling","twirling","swirling","bouncing","boinging","springy","stretchy","rubbery","plastic","velvet","plush","woolly","tangled","scratchy","patchy","blotchy","spotty","crooked","polka","striped","plaid","checkered","paisley","tie","camo","leopard","zebra","purple","magenta","chartreuse","ochre","puce","beige","mauve","taupe","maroon","crimson","scarlet","vermilion","amber","putty","mustard","ketchup","relish","mayo","gravy","cheddar","gouda","brie","limburger","gorgonzola","roquefort","vintage","antique","ancient","prehistoric","fossilized"],"mod":["dung","butt","snot","cheese","pickle","armpit","toenail","booger","belly","noodle","turd","pajama","bologna","kazoo","bog","swamp","sewer","gutter","compost","manure","guano","sludge","muck","gunk","grime","scum","crud","gloop","glop","goop","slop","gruel","porridge","oatmeal","pudding","custard","jello","spam","sausage","salami","pepperoni","bacon","ham","lard","tallow","butter","margarine","mayonnaise","tartar","chutney","salsa","guacamole","hummus","tofu","kimchi","sauerkraut","anchovy","sardine","herring","kipper","mackerel","tuna","squidgy","caviar","haggis","tripe","liver","gizzard","chitterling","onion","garlic","shallot","leek","radish","turnip","rutabaga","parsnip","cabbage","broccoli","sprout","cauliflower","asparagus","bean","lentil","chickpea","burrito","taco","nacho","queso","chili","curry","vindaloo","kebab","falafel","pretzel","bagel","waffle","crumpet","scone","donut","churro","twinkie","marshmallow","licorice","jellybean","gummy","toffee","nougat","fudge","earwax","dandruff","lint","fuzz","fluff","hairball","furball","spitball","mudball","slimeball","sweat","drool","slobber","phlegm","mucus","bile","blubber","flab","cellulite","callus","bunion","blister","wart","pimple","zit","freckle","dimple","wrinkle","jowl","wattle","unibrow","sideburn","mullet","combover","toupee","mustache","goatee","whisker","bristle","stubble","knuckle","elbow","kneecap","shin","ankle","heel","instep","pinky","thumb","nostril","earlobe","eyebrow","eyelash","gullet","giblet","tummy","midriff","paunch","potbelly","lovehandle","rump","tush","tushy","hiney","derriere","caboose","keister","fanny","bum","bottom","diaper","bib","undie","brief","thong","bloomer","knicker","girdle","corset","suspender","garters","galosh","clog","croc","flipflop","moccasin","loafer","sandal","boot","toilet","urinal","bidet","commode","latrine","outhouse","privy","loo","dunny","puddle","septic","cesspool"],"punch":["fart","face","underpants","buttocks","muffin","socks","wig","trousers","biscuit","pancake","dumpling","slippers","plunger","tuba","burp","toot","poot","shart","belch","sneeze","snort","hiccup","wheeze","giggle","snicker","chortle","guffaw","cackle","honk","squawk","quack","oink","moo","woof","meow","boing","splat","squelch","plop","kerplunk","whack","bonk","boop","slap","smack","flick","poke","pinch","wedgie","noogie","wetwilly","raspberry","bronxcheer","faceplant","bellyflop","cannonball","pratfall","shenanigan","hullabaloo","kerfuffle","brouhaha","rigmarole","ballyhoo","balderdash","poppycock","hogwash","gobbledygook","malarkey","tomfoolery","skulduggery","knickers","bloomers","pantaloons","britches","slacks","jorts","leggings","jeggings","tights","stockings","suspenders","overalls","dungarees","onesie","romper","kaftan","muumuu","poncho","sombrero","fez","beret","beanie","bonnet","tiara","crown","helmet","snorkel","flippers","goggles","monocle","bifocals","dentures","retainer","braces","bandaid","cast","crutch","walker","scooter","unicycle","tricycle","tandem","rickshaw","tuk","zeppelin","blimp","dirigible","hovercraft","catapult","trebuchet","slingshot","spudgun","watergun","whoopee","cushion","confetti","streamers","pinata","balloon","bubbles","yo","slinky","frisbee","boomerang","hulahoop","pogo","stilt","trampoline","hammock","beanbag","recliner","futon","mattress","pillow","blanket","quilt","towel","bathrobe","loofah","sponge","soap","shampoo","deodorant","perfume","cologne","lotion","ointment","salve","balm","lipstick","mascara","eyeliner","blush","glitter","hairgel","hairspray","pomade","curlers","rollers","hairnet","toothbrush","floss","mouthwash","toothpaste","tweezers","clippers","scissors","razor","shaver","comb","brush","mirror","scale","thermometer","stethoscope","syringe","enema","bedpan","chamberpot","spittoon","bucket","mop","broom","dustpan","vacuum","toaster","blender","microwave","kettle","teapot","colander","spatula","whisk","ladle","tongs","grater","peeler","rollingpin","corkscrew","canopener"]};
+    const wx = WhatFive.createCodec(WORDS, SCENES, FUNNY);
+
+    function runEncode() {
+      const raw = document.getElementById('enc-in').value.trim();
+      let res5 = null;
+      if (raw.includes('+')) {
+        res5 = wx.fromPlus(raw);
+      } else {
+        const parts = raw.split(/[,\s]+/).map(Number);
+        if (parts.length === 2 && parts.every(Number.isFinite)) res5 = wx.encode(parts[0], parts[1]);
+      }
+      if (!res5) {
+        document.getElementById('enc-out').textContent = 'Invalid coordinates or Plus Code.';
+        return;
+      }
+      document.getElementById('enc-out').textContent = JSON.stringify({
+        w6f_comedy_3m: wx.encodeFunnySix(res5.lat, res5.lng).words,
+        w3f_town_roast_11km: wx.encodeFunnyThree(res5.lat, res5.lng).words,
+        w5_self_healing_3m: res5.words,
+        w5s_global_scene_3m: wx.encodeScene(res5.lat, res5.lng).words,
+        w2g_coarse_7km: wx.encodeTwoGlobal(res5.lat, res5.lng).words,
+        plus: res5.plus,
+        geoUri: res5.geoUri,
+      }, null, 2);
+    }
+
+    function runDecode() {
+      const raw = document.getElementById('dec-in').value.trim();
+      const exact = raw.includes('/') || raw.startsWith('#') ? wx.readFragment(raw) : wx.decodeAny(raw);
+      document.getElementById('dec-out').textContent = JSON.stringify(
+        exact ? { status: 'exact_valid', ...exact } : wx.diagnose(raw),
+        null,
+        2
+      );
+    }
+
+    document.getElementById('enc-btn').addEventListener('click', runEncode);
+    document.getElementById('dec-btn').addEventListener('click', runDecode);
+    runEncode();
+    runDecode();
+  </script>
+</body>
+</html>

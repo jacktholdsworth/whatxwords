@@ -1,0 +1,15 @@
+export const LANDMARKS = [
+  { name: 'Tower Bridge', subtitle: 'London, UK', lat: 51.505476, lng: -0.075405, zoom: 18 },
+  { name: 'Big Ben', subtitle: 'London, UK', lat: 51.500729, lng: -0.124625, zoom: 18 },
+  { name: 'Statue of Liberty', subtitle: 'New York, USA', lat: 40.689247, lng: -74.044502, zoom: 18 },
+  { name: 'Eiffel Tower', subtitle: 'Paris, France', lat: 48.85837, lng: 2.294481, zoom: 18 },
+  { name: 'Taj Mahal', subtitle: 'Agra, India', lat: 27.175145, lng: 78.042142, zoom: 18 },
+  { name: 'Shibuya Crossing', subtitle: 'Tokyo, Japan', lat: 35.659482, lng: 139.70056, zoom: 18 },
+  { name: 'Golden Gate Bridge', subtitle: 'San Francisco, USA', lat: 37.819929, lng: -122.478255, zoom: 17 },
+  { name: 'Sydney Opera House', subtitle: 'Sydney, Australia', lat: -33.856784, lng: 151.215297, zoom: 18 },
+  { name: 'Colosseum', subtitle: 'Rome, Italy', lat: 41.89021, lng: 12.492231, zoom: 18 },
+  { name: 'Mount Everest Summit', subtitle: 'Nepal / Tibet', lat: 27.988121, lng: 86.924975, zoom: 15 },
+  { name: 'Machu Picchu', subtitle: 'Cusco, Peru', lat: -13.163141, lng: -72.544963, zoom: 17 },
+  { name: 'Great Pyramid', subtitle: 'Giza, Egypt', lat: 29.979235, lng: 31.134202, zoom: 17 },
+  { name: 'Point Nemo', subtitle: 'South Pacific Ocean', lat: -48.876667, lng: -123.393333, zoom: 5 },
+];
