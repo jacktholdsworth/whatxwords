@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run codec conformance & JS/Python parity tests
+        run: python3 tests/test_whatfive.py
+
+      - name: Install JS dependencies & build production bundle
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          node --check server.js
+
+      - name: Install Playwright Chromium & run E2E UI/API smoke tests
+        run: |
+          python3 -m pip install --upgrade pip playwright
+          python3 -m playwright install chromium
+          python3 tests/test_ui_smoke.py

@@ -22,17 +22,20 @@ import {
   Trophy,
   Code2,
   Share2,
+  Compass,
 } from 'lucide-react';
 import codec from './codec.js';
 import { LANDMARKS } from './landmarks.js';
 import AtlasButton from './components/ui/AtlasButton.jsx';
 
-// Lazy-loaded dialogs keep initial JS bundle lean (firebase, qrcode & labs load on demand)
+// Lazy-loaded dialogs & map overlays keep initial JS bundle lean (firebase, qrcode & labs load on demand)
 const HealModal = lazy(() => import('./components/HealModal.jsx'));
 const WhatTwoModal = lazy(() => import('./components/WhatTwoModal.jsx'));
 const QrModal = lazy(() => import('./components/QrModal.jsx'));
 const HallOfFameModal = lazy(() => import('./components/HallOfFameModal.jsx'));
 const ApiDocsModal = lazy(() => import('./components/ApiDocsModal.jsx'));
+const PhraseFinderModal = lazy(() => import('./components/PhraseFinderModal.jsx'));
+const CommunityMapLayer = lazy(() => import('./components/CommunityMapLayer.jsx'));
 
 const MODE_KEYS = ['w6f', 'w3f', 'w5', 'w5s', 'w2g'];
 
@@ -207,10 +210,11 @@ export default function App() {
   const [justCopied, setJustCopied] = useState(false);
   const [shuffleSpinKey, setShuffleSpinKey] = useState(0);
   const [showRoles, setShowRoles] = useState(false);
+  const [showCommunityPins, setShowCommunityPins] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [modal, setModal] = useState(() =>
     typeof window !== 'undefined' && window.location.pathname === '/docs' ? 'docs' : null
-  ); // 'heal' | 'whattwo' | 'qr' | 'hall' | 'docs' | null
+  ); // 'heal' | 'whattwo' | 'qr' | 'hall' | 'docs' | 'finder' | null
   const [landmarkIdx, setLandmarkIdx] = useState(0);
 
   const searchInputRef = useRef(null);
@@ -484,6 +488,22 @@ export default function App() {
             <AdvancedMarker position={{ lat: pin5.lat, lng: pin5.lng }} title={activePin.words}>
               <Pin background="#14191f" borderColor={meta.fillColor} glyphColor="#fbfaf7" />
             </AdvancedMarker>
+            {showCommunityPins && (
+              <Suspense fallback={null}>
+                <CommunityMapLayer
+                  onSelectSpot={(spot) =>
+                    jumpTo(
+                      spot.lat,
+                      spot.lng,
+                      spot.label || 'Community Funny Spot',
+                      MODE_META[spot.profile]?.coarse ? 11 : 18,
+                      spot.profile
+                    )
+                  }
+                  onAuthNeeded={() => flashToast('Sign in via Hall to view community pins on map')}
+                />
+              </Suspense>
+            )}
             <CellOverlay
               bounds={activePin}
               strokeColor={meta.strokeColor}
@@ -715,6 +735,17 @@ export default function App() {
       <div className="no-print hidden sm:flex fixed right-4 bottom-6 z-20 flex-col gap-2">
         <AtlasButton
           variant="icon"
+          active={showCommunityPins}
+          onClick={() => setShowCommunityPins((v) => !v)}
+          className="shadow-atlas-sm"
+          aria-label="Toggle community funny pins on map"
+          aria-pressed={showCommunityPins}
+          title={showCommunityPins ? 'Hide community pins' : 'Show Hall of Funny Spots on map'}
+        >
+          <Trophy className="w-4 h-4" />
+        </AtlasButton>
+        <AtlasButton
+          variant="icon"
           onClick={handleLocateMe}
           className="shadow-atlas-sm"
           aria-label="Find my location"
@@ -915,11 +946,27 @@ export default function App() {
                 </AtlasButton>
                 <AtlasButton
                   variant="linen"
+                  onClick={() => setModal('finder')}
+                  className="min-h-[40px] px-3 justify-start font-semibold text-ochre"
+                >
+                  <Compass className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  Phrase Finder
+                </AtlasButton>
+                <AtlasButton
+                  variant="linen"
                   onClick={() => setModal('docs')}
                   className="min-h-[40px] px-3 justify-start font-semibold text-cobalt"
                 >
                   <Code2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   API Docs &amp; Spec
+                </AtlasButton>
+                <AtlasButton
+                  variant="linen"
+                  active={showCommunityPins}
+                  onClick={() => setShowCommunityPins((v) => !v)}
+                  className="min-h-[40px] px-3 justify-start font-medium"
+                >
+                  {showCommunityPins ? 'Hide Hall Pins' : 'Show Hall Pins'}
                 </AtlasButton>
                 <AtlasButton
                   variant="linen"
@@ -1010,8 +1057,19 @@ export default function App() {
             activePin={activePin}
             profile={profile}
             codec={codec}
+            onOpenPhraseFinder={() => setModal('finder')}
             onJump={(lat, lng, label, nextProf) =>
               jumpTo(lat, lng, label || 'Community Funny Spot', MODE_META[nextProf]?.coarse ? 11 : 18, nextProf)
+            }
+            onClose={() => setModal(null)}
+          />
+        )}
+        {modal === 'finder' && (
+          <PhraseFinderModal
+            initialProfile={profile}
+            initialTokens={activePin.tokens}
+            onJump={(lat, lng, label, nextProf) =>
+              jumpTo(lat, lng, label, MODE_META[nextProf]?.coarse ? 11 : 18, nextProf)
             }
             onClose={() => setModal(null)}
           />

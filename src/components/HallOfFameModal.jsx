@@ -11,6 +11,8 @@ import {
   ExternalLink,
   AlertCircle,
   Check,
+  Link2,
+  Compass,
 } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
@@ -18,6 +20,8 @@ import {
   addDoc,
   deleteDoc,
   doc,
+  getDoc,
+  setDoc,
   onSnapshot,
   query,
   where,
@@ -81,7 +85,15 @@ const SHOWCASE_SPOTS = [
   },
 ];
 
-export default function HallOfFameModal({ pin, activePin, profile, codec, onJump, onClose }) {
+export default function HallOfFameModal({
+  pin,
+  activePin,
+  profile,
+  codec,
+  onJump,
+  onOpenPhraseFinder,
+  onClose,
+}) {
   const [user, setUser] = useState(() => auth.currentUser);
   const [authReady, setAuthReady] = useState(false);
   const [tab, setTab] = useState('community');
@@ -91,6 +103,7 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
   const [customLabel, setCustomLabel] = useState(() => (pin.label || '').slice(0, 80));
   const [submitProfile, setSubmitProfile] = useState(() => (profile === 'w3f' ? 'w3f' : 'w6f'));
   const [busy, setBusy] = useState('');
+  const [copiedSpotId, setCopiedSpotId] = useState('');
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [needsBrowserLink, setNeedsBrowserLink] = useState(
@@ -226,9 +239,25 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
     if (!currentUser) return;
 
     const cleanLabel = customLabel.trim().slice(0, 80);
+    // Deterministic doc ID deduplicates identical (profile + Plus Code) submissions
+    const spotId = `${submitProfile}_${pin.plus.replace('+', '_')}`;
+    const spotRef = doc(db, 'funnySpots', spotId);
+
     setBusy('submit');
     try {
-      await addDoc(collection(db, 'funnySpots'), {
+      const existing = await getDoc(spotRef);
+      if (existing.exists()) {
+        const prev = existing.data();
+        setNotice(
+          prev.ownerId === currentUser.uid
+            ? `You already submitted ${currentComedyWords} — it's live on the board below.`
+            : `${currentComedyWords} is already on the board! Upvote the existing entry below.`
+        );
+        setTimeout(() => setNotice(''), 3500);
+        return;
+      }
+
+      await setDoc(spotRef, {
         ownerId: currentUser.uid,
         authorName: getPublicAuthorName(currentUser),
         profile: submitProfile,
@@ -246,12 +275,26 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
     } catch (err) {
       setErrorMsg('Could not submit spot. Please verify sign-in and try again.');
       try {
-        handleFirestoreError(err, OperationType.CREATE, 'funnySpots');
+        handleFirestoreError(err, OperationType.CREATE, `funnySpots/${spotId}`);
       } catch {
         // logged
       }
     } finally {
       setBusy('');
+    }
+  }
+
+  async function handleShareSpot(spot) {
+    const origin = typeof window !== 'undefined' ? window.location.origin : 'https://whatxwords.cloud.run';
+    const url = `${origin}/?w=${encodeURIComponent(spot.words)}${
+      spot.label ? `&label=${encodeURIComponent(spot.label)}` : ''
+    }`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedSpotId(spot.id);
+      setTimeout(() => setCopiedSpotId(''), 1800);
+    } catch {
+      setErrorMsg('Copy blocked by browser.');
     }
   }
 
@@ -369,21 +412,33 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
               <span className="text-ink-muted">Signed in as </span>
               <span className="font-semibold text-ink">{getPublicAuthorName(user)}</span>
             </div>
-            <AtlasButton
-              variant="secondary"
-              onClick={() => signOutUser()}
-              className="min-h-[36px] px-3 text-xs"
-            >
-              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-              Sign out
-            </AtlasButton>
+            <div className="flex items-center gap-2">
+              {onOpenPhraseFinder && (
+                <AtlasButton
+                  variant="secondary"
+                  onClick={onOpenPhraseFinder}
+                  className="min-h-[36px] px-3 text-xs text-ochre"
+                >
+                  <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                  Find a Phrase
+                </AtlasButton>
+              )}
+              <AtlasButton
+                variant="secondary"
+                onClick={() => signOutUser()}
+                className="min-h-[36px] px-3 text-xs"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                Sign out
+              </AtlasButton>
+            </div>
           </>
         ) : (
           <>
             <div className="text-ink-muted text-pretty">
               Sign in with Google to browse the live community board, submit spots, upvote, and sync bookmarks.
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <AtlasButton
                 variant="primary"
                 onClick={ensureSignedIn}
@@ -393,6 +448,16 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
                 <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
                 {busy === 'auth' ? 'Signing in…' : 'Sign in with Google'}
               </AtlasButton>
+              {onOpenPhraseFinder && (
+                <AtlasButton
+                  variant="secondary"
+                  onClick={onOpenPhraseFinder}
+                  className="min-h-[38px] px-3 text-xs text-ochre"
+                >
+                  <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                  Find a Phrase
+                </AtlasButton>
+              )}
               {needsBrowserLink && (
                 <a
                   href={getStandaloneAuthUrl()}
@@ -459,7 +524,7 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
             className="bg-ochre-tint border border-hairline rounded-xl p-3.5 space-y-3"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-bold text-ochre">Submit Current Pin</div>
+              <div className="text-xs font-bold text-ochre">Submit Current Pin (Deduplicated by Grid Cell)</div>
               <div className="flex items-center gap-1 bg-paper p-0.5 rounded-lg border border-hairline">
                 {['w6f', 'w3f'].map((m) => (
                   <button
@@ -563,6 +628,19 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
+                          onClick={() => handleShareSpot(spot)}
+                          aria-label={`Copy share link for ${spot.label}`}
+                          title="Copy rich share link"
+                          className="min-h-[40px] min-w-[40px] rounded-xl bg-paper border border-hairline text-ink-muted hover:text-ink inline-flex items-center justify-center"
+                        >
+                          {copiedSpotId === spot.id ? (
+                            <Check className="w-4 h-4 text-pine" aria-hidden="true" />
+                          ) : (
+                            <Link2 className="w-4 h-4" aria-hidden="true" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleToggleUpvote(spot)}
                           disabled={busy === `vote-${spot.id}`}
                           aria-label={upvoted ? 'Remove upvote' : 'Upvote funny spot'}
@@ -603,24 +681,41 @@ export default function HallOfFameModal({ pin, activePin, profile, codec, onJump
             <div className="space-y-2">
               <div className="text-xs font-semibold text-ink-muted">Curated Atlas Showcase</div>
               {curatedWithWords.map((spot) => (
-                <button
+                <div
                   key={spot.id}
-                  type="button"
-                  onClick={() => {
-                    onJump(spot.lat, spot.lng, spot.label, spot.profile);
-                    onClose();
-                  }}
-                  className="w-full text-left bg-linen hover:bg-paper border border-hairline rounded-xl p-3 transition-colors"
+                  className="bg-linen hover:bg-paper border border-hairline rounded-xl p-3 flex items-center justify-between gap-2 transition-colors"
                 >
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-semibold text-ink flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-ochre shrink-0" aria-hidden="true" />
-                      {spot.label}
-                    </span>
-                    <span className="font-mono text-ink-muted">{spot.profile}</span>
-                  </div>
-                  <div className="font-mono text-sm font-bold text-ink mt-1 break-words">{spot.words}</div>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onJump(spot.lat, spot.lng, spot.label, spot.profile);
+                      onClose();
+                    }}
+                    className="flex-1 min-w-0 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-ink flex items-center gap-1.5 truncate">
+                        <MapPin className="w-3.5 h-3.5 text-ochre shrink-0" aria-hidden="true" />
+                        <span className="truncate">{spot.label}</span>
+                      </span>
+                      <span className="font-mono text-ink-muted shrink-0">{spot.profile}</span>
+                    </div>
+                    <div className="font-mono text-sm font-bold text-ink mt-1 break-words">{spot.words}</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleShareSpot(spot)}
+                    aria-label={`Copy share link for ${spot.label}`}
+                    title="Copy rich share link"
+                    className="min-h-[40px] min-w-[40px] rounded-xl bg-paper border border-hairline text-ink-muted hover:text-ink inline-flex items-center justify-center shrink-0"
+                  >
+                    {copiedSpotId === spot.id ? (
+                      <Check className="w-4 h-4 text-pine" aria-hidden="true" />
+                    ) : (
+                      <Link2 className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
               ))}
             </div>
           )}

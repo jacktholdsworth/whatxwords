@@ -31,12 +31,19 @@ export default function ApiDocsModal({ pin, activePin, onClose }) {
       curl: `curl "${origin}/api/decode?q=${encodeURIComponent(sampleWords)}"`,
       js: `const res = await fetch("${origin}/api/decode?q=${encodeURIComponent(sampleWords)}");\nconst data = await res.json();\nconsole.log(data.result.lat, data.result.lng);`,
     },
-    og: {
+    ogPng: {
+      method: 'GET',
+      path: `/og.png?q=${encodeURIComponent(sampleWords)}&label=${encodeURIComponent(pin.label || '')}`,
+      summary: 'Render a raster 1200×630 Pocket Survey Atlas PNG card for X, iMessage, WhatsApp, and Discord unfurls.',
+      curl: `curl -o card.png "${origin}/og.png?q=${encodeURIComponent(sampleWords)}"`,
+      js: `const pngUrl = "${origin}/og.png?q=" + encodeURIComponent("${sampleWords}");`,
+    },
+    ogSvg: {
       method: 'GET',
       path: `/og.svg?q=${encodeURIComponent(sampleWords)}&label=${encodeURIComponent(pin.label || '')}`,
-      summary: 'Generate a 1200×630 Pocket Survey Atlas social preview card (SVG) for any valid WhatXWords address.',
+      summary: 'Generate a scalable 1200×630 Pocket Survey Atlas SVG preview card for any valid WhatXWords address.',
       curl: `curl -I "${origin}/og.svg?q=${encodeURIComponent(sampleWords)}"`,
-      js: `const cardUrl = "${origin}/og.svg?q=" + encodeURIComponent("${sampleWords}");`,
+      js: `const svgUrl = "${origin}/og.svg?q=" + encodeURIComponent("${sampleWords}");`,
     },
   };
 
@@ -48,8 +55,12 @@ export default function ApiDocsModal({ pin, activePin, onClose }) {
     try {
       const res = await fetch(active.path);
       const cacheHeader = res.headers.get('cache-control') || 'none';
-      setStatusLine(`HTTP ${res.status} · Cache-Control: ${cacheHeader}`);
-      if (tab === 'og') {
+      const contentType = res.headers.get('content-type') || '';
+      setStatusLine(`HTTP ${res.status} · ${contentType.split(';')[0]} · Cache-Control: ${cacheHeader}`);
+      if (tab === 'ogPng') {
+        const blob = await res.blob();
+        setResponseText(`Binary PNG rendered cleanly: ${blob.size.toLocaleString()} bytes (1200×630 image/png)`);
+      } else if (tab === 'ogSvg') {
         const text = await res.text();
         setResponseText(`${text.slice(0, 420)}\n... (${text.length} bytes SVG)`);
       } else {
@@ -88,12 +99,13 @@ export default function ApiDocsModal({ pin, activePin, onClose }) {
         <div
           role="tablist"
           aria-label="API endpoints"
-          className="grid grid-cols-3 gap-1.5 bg-linen p-1 rounded-xl border border-hairline"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-linen p-1 rounded-xl border border-hairline"
         >
           {[
-            { id: 'encode', label: 'GET /api/encode' },
-            { id: 'decode', label: 'GET /api/decode' },
-            { id: 'og', label: 'GET /og.svg' },
+            { id: 'encode', label: '/api/encode' },
+            { id: 'decode', label: '/api/decode' },
+            { id: 'ogPng', label: '/og.png' },
+            { id: 'ogSvg', label: '/og.svg' },
           ].map((item) => (
             <button
               key={item.id}
@@ -133,7 +145,7 @@ export default function ApiDocsModal({ pin, activePin, onClose }) {
                 <Play className="w-3.5 h-3.5" aria-hidden="true" />
                 {loading ? 'Running…' : 'Try live'}
               </AtlasButton>
-              {tab === 'og' && (
+              {(tab === 'ogPng' || tab === 'ogSvg') && (
                 <a
                   href={active.path}
                   target="_blank"

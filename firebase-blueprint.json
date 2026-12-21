@@ -43,7 +43,7 @@
           "type": "string",
           "description": "WGS84 Plus Code precision-11 reference.",
           "maxLength": 16,
-          "pattern": "^[23456789CFGHJMPQRVWX+]+$"
+          "pattern": "^[23456789CFGHJMPQRVWX]{8}[+][23456789CFGHJMPQRVWX]{2,3}$"
         },
         "upvotedBy": {
           "type": "array",
@@ -110,7 +110,7 @@
           "type": "string",
           "description": "WGS84 Plus Code precision-11 reference.",
           "maxLength": 16,
-          "pattern": "^[23456789CFGHJMPQRVWX+]+$"
+          "pattern": "^[23456789CFGHJMPQRVWX]{8}[+][23456789CFGHJMPQRVWX]{2,3}$"
         },
         "createdAt": {
           "type": "string",

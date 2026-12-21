@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import express from 'express';
+import { Resvg } from '@resvg/resvg-js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -15,6 +16,15 @@ try {
 
 const WhatX = require('./whatfive.cjs');
 const codec = WhatX.loadDefault();
+
+const FONT_DIR = path.join(__dirname, 'assets', 'fonts');
+const RESVG_FONT_FILES = [
+  'SpaceGrotesk-Bold.ttf',
+  'PlusJakartaSans-SemiBold.ttf',
+  'JetBrainsMono-Bold.ttf',
+]
+  .map((f) => path.join(FONT_DIR, f))
+  .filter((p) => fs.existsSync(p));
 
 const app = express();
 app.disable('x-powered-by');
@@ -34,7 +44,7 @@ function resolvePinFromQuery(query) {
   if (q && q.length <= 200) {
     const decoded = q.includes('/') || q.startsWith('#') ? codec.readFragment(q) : codec.decodeAny(q);
     if (decoded && Number.isFinite(decoded.lat) && Number.isFinite(decoded.lng)) {
-      const plus = decoded.plusCode || codec.encode(decoded.lat, decoded.lng).plusCode;
+      const plus = decoded.plus || decoded.plusCode || codec.encode(decoded.lat, decoded.lng)?.plus || '';
       return {
         version: decoded.version || 'w6f',
         words: decoded.words || q,
@@ -65,7 +75,7 @@ function resolvePinFromQuery(query) {
       tokens: encoded.words.split('.'),
       lat: encoded.lat,
       lng: encoded.lng,
-      plusCode: encoded.plusCode,
+      plusCode: encoded.plus || codec.encode(encoded.lat, encoded.lng)?.plus || '',
     };
   }
   const fallback = codec.encodeFunnySix(51.505476, -0.075405);
@@ -75,7 +85,7 @@ function resolvePinFromQuery(query) {
     tokens: fallback.words.split('.'),
     lat: fallback.lat,
     lng: fallback.lng,
-    plusCode: fallback.plusCode,
+    plusCode: fallback.plus || codec.encode(fallback.lat, fallback.lng)?.plus || '',
   };
 }
 
@@ -93,7 +103,7 @@ function getProfileMeta(version) {
         accent: '#9a3412',
         tint: '#fff7ed',
         pill: '3-Word Town Roast',
-        subtitle: 'Punchy 3-word roast (~280m town grid)',
+        subtitle: 'Global ~11 km town roast · 150³ S-tier punchlines',
       };
     case 'w5':
       return {
@@ -114,7 +124,7 @@ function getProfileMeta(version) {
         accent: '#475569',
         tint: '#f2efe9',
         pill: '2-Word Coarse Grid',
-        subtitle: '~13 km coarse global cell (2-word ceiling)',
+        subtitle: '~6.7 km coarse global cell (2-word ceiling)',
       };
   }
 }
@@ -124,9 +134,10 @@ function renderOgSvg(pin, rawLabel) {
   const label = (typeof rawLabel === 'string' && rawLabel.trim() ? rawLabel.trim() : 'Pinned Survey Point').slice(0, 52);
   const tokens = pin.tokens || String(pin.words).split('.');
 
-  // Split tokens cleanly into 1 or 2 lines for 1200x630 canvas
   const lines = tokens.length <= 3 ? [tokens] : [tokens.slice(0, 3), tokens.slice(3)];
-  const fontSize = tokens.length <= 3 ? 52 : 44;
+  const maxLineChars = Math.max(...lines.map((l) => l.join(' . ').length));
+  const fontSize =
+    tokens.length <= 3 ? (maxLineChars > 30 ? 44 : 52) : maxLineChars > 34 ? 38 : 44;
 
   const isHighlighted = (idx) => {
     if (pin.version === 'w5' && idx === 4) return true;
@@ -140,15 +151,15 @@ function renderOgSvg(pin, rawLabel) {
     .map((lineTokens, lineNo) => {
       const y = lines.length === 1 ? 378 : lineNo === 0 ? 350 : 410;
       const tspans = lineTokens
-        .map((tok, pos) => {
+        .map((tok) => {
           const idx = runningIdx++;
           const fill = isHighlighted(idx) ? meta.accent : '#14191f';
           const isLast = idx === tokens.length - 1;
-          const dot = isLast ? '' : '<tspan fill="#475569" font-weight="400"> . </tspan>';
+          const dot = isLast ? '' : '<tspan fill="#475569" font-weight="600"> . </tspan>';
           return `<tspan fill="${fill}">${escapeXml(tok)}</tspan>${dot}`;
         })
         .join('');
-      return `<text x="126" y="${y}" font-family="ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, monospace" font-size="${fontSize}" font-weight="700">${tspans}</text>`;
+      return `<text x="126" y="${y}" font-family="JetBrains Mono, ui-monospace, monospace" font-size="${fontSize}" font-weight="700">${tspans}</text>`;
     })
     .join('');
 
@@ -159,26 +170,39 @@ function renderOgSvg(pin, rawLabel) {
   <rect width="1200" height="630" fill="#f2efe9"/>
   <rect x="44" y="44" width="1112" height="542" rx="28" fill="#fbfaf7" stroke="#d8d2c6" stroke-width="2"/>
   <rect x="92" y="92" width="46" height="46" rx="11" fill="#14191f"/>
-  <text x="115" y="122" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="19" font-weight="700" fill="#fbfaf7">WX</text>
-  <text x="152" y="124" font-family="system-ui, -apple-system, sans-serif" font-size="28" font-weight="700" fill="#14191f">whatxwords</text>
-  <rect x="854" y="96" width="254" height="38" rx="19" fill="${meta.tint}" stroke="#d8d2c6" stroke-width="1.5"/>
-  <text x="981" y="121" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="600" fill="${meta.accent}">${escapeXml(
+  <text x="115" y="122" text-anchor="middle" font-family="Space Grotesk, system-ui, sans-serif" font-size="19" font-weight="700" fill="#fbfaf7">WX</text>
+  <text x="152" y="124" font-family="Space Grotesk, system-ui, sans-serif" font-size="28" font-weight="700" fill="#14191f">whatxwords</text>
+  <rect x="844" y="96" width="264" height="38" rx="19" fill="${meta.tint}" stroke="#d8d2c6" stroke-width="1.5"/>
+  <text x="976" y="121" text-anchor="middle" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="17" font-weight="600" fill="${meta.accent}">${escapeXml(
     meta.pill
   )}</text>
-  <text x="92" y="194" font-family="system-ui, -apple-system, sans-serif" font-size="30" font-weight="700" fill="#14191f">${escapeXml(
+  <text x="92" y="194" font-family="Space Grotesk, system-ui, sans-serif" font-size="30" font-weight="700" fill="#14191f">${escapeXml(
     label
   )}</text>
-  <text x="92" y="230" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="19" font-weight="600" fill="#475569">${escapeXml(
+  <text x="92" y="230" font-family="JetBrains Mono, ui-monospace, monospace" font-size="19" font-weight="700" fill="#475569">${escapeXml(
     `${pin.plusCode}  ·  ${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)}`
   )}</text>
   <rect x="92" y="256" width="1016" height="232" rx="20" fill="#f2efe9" stroke="#d8d2c6" stroke-width="1.5"/>
   ${lineMarkup}
-  <text x="126" y="462" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="600" fill="${meta.accent}">${escapeXml(
+  <text x="126" y="462" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="18" font-weight="600" fill="${meta.accent}">${escapeXml(
     meta.subtitle
   )}</text>
-  <text x="92" y="544" font-family="ui-monospace, 'JetBrains Mono', monospace" font-size="18" font-weight="600" fill="#475569">https://whatxwords.cloud.run</text>
-  <text x="1108" y="544" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="500" fill="#475569">Open-spec WGS84 Plus Code grid</text>
+  <text x="92" y="544" font-family="JetBrains Mono, ui-monospace, monospace" font-size="18" font-weight="700" fill="#475569">https://whatxwords.cloud.run</text>
+  <text x="1108" y="544" text-anchor="end" font-family="Plus Jakarta Sans, system-ui, sans-serif" font-size="17" font-weight="600" fill="#475569">Open-spec WGS84 Plus Code grid</text>
 </svg>`;
+}
+
+function renderOgPng(pin, rawLabel) {
+  const svg = renderOgSvg(pin, rawLabel);
+  const resvg = new Resvg(svg, {
+    fitTo: { mode: 'width', value: 1200 },
+    font: {
+      fontFiles: RESVG_FONT_FILES,
+      loadSystemFonts: RESVG_FONT_FILES.length === 0,
+      defaultFontFamily: 'Plus Jakarta Sans',
+    },
+  });
+  return resvg.render().asPng();
 }
 
 app.get('/api/health', (_req, res) => {
@@ -222,6 +246,19 @@ app.get('/og.svg', (req, res) => {
   return res.send(svg);
 });
 
+app.get('/og.png', (req, res) => {
+  try {
+    const pin = resolvePinFromQuery(req.query);
+    const png = renderOgPng(pin, req.query.label);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.send(png);
+  } catch (err) {
+    console.error('Failed to render /og.png:', err);
+    return res.status(500).json({ error: 'Failed to render OG PNG image.' });
+  }
+});
+
 const distDir = path.join(__dirname, 'dist');
 const indexHtmlPath = path.join(distDir, 'index.html');
 
@@ -248,10 +285,10 @@ function sendHtmlWithMeta(req, res, next) {
       ? `${getProfileMeta(pin.version).pill} · ${pin.plusCode} (${pin.lat.toFixed(5)}, ${pin.lng.toFixed(5)})`
       : 'Deterministic offline 2, 3, 5 & 6-word addresses on the WGS84 Plus Code grid — from 6-word global comedy to self-healing 5-word codes.';
     const ogImage = pin
-      ? `${baseUrl}/og.svg?q=${encodeURIComponent(pin.words)}${
+      ? `${baseUrl}/og.png?q=${encodeURIComponent(pin.words)}${
           req.query.label ? `&label=${encodeURIComponent(String(req.query.label))}` : ''
         }`
-      : `${baseUrl}/og.svg`;
+      : `${baseUrl}/og.png`;
     const canonicalUrl = `${baseUrl}${req.originalUrl}`;
 
     const metaTags = [
@@ -262,6 +299,7 @@ function sendHtmlWithMeta(req, res, next) {
       `<meta property="og:description" content="${escapeXml(ogDesc)}" />`,
       `<meta property="og:url" content="${escapeXml(canonicalUrl)}" />`,
       `<meta property="og:image" content="${escapeXml(ogImage)}" />`,
+      `<meta property="og:image:type" content="image/png" />`,
       `<meta property="og:image:width" content="1200" />`,
       `<meta property="og:image:height" content="630" />`,
       `<meta name="twitter:card" content="summary_large_image" />`,

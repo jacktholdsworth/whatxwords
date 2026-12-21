@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Playwright end-to-end UI & HTTP API smoke test for WhatXWords."""
 
+import json
 import os
+import struct
 import subprocess
 import sys
 import time
 import urllib.request
-import json
 from playwright.sync_api import sync_playwright
 
 PORT = 18089
@@ -41,24 +42,37 @@ def test_http_endpoints():
         assert decoded["status"] == "valid"
         assert decoded["result"]["words"] == w6f_words
 
-    # 3. /og.svg
+    # 3. /og.svg (must contain exact Plus Code, never 'undefined')
     with urllib.request.urlopen(f"{BASE}/og.svg?q={w6f_words}&label=Tower+Bridge") as r:
         assert r.status == 200
         assert "image/svg+xml" in r.headers.get("Content-Type", "")
         svg = r.read().decode()
         assert "<svg" in svg and "Tower Bridge" in svg
+        assert "undefined" not in svg
+        assert "9C3XGW4F+5RX" in svg
         for tok in w6f_words.split("."):
             assert tok in svg
 
-    # 4. Dynamic OG HTML injection on /?w=
+    # 4. /og.png (valid 1200x630 raster PNG)
+    with urllib.request.urlopen(f"{BASE}/og.png?q={w6f_words}&label=Tower+Bridge") as r:
+        assert r.status == 200
+        assert "image/png" in r.headers.get("Content-Type", "")
+        assert "max-age=86400" in r.headers.get("Cache-Control", "")
+        png = r.read()
+        assert png[:8] == b"\x89PNG\r\n\x1a\n", "Invalid PNG magic bytes"
+        width, height = struct.unpack(">II", png[16:24])
+        assert (width, height) == (1200, 630), f"Unexpected PNG size: {(width, height)}"
+
+    # 5. Dynamic OG HTML injection on /?w= points to /og.png
     with urllib.request.urlopen(f"{BASE}/?w={w6f_words}&label=Tower+Bridge") as r:
         assert r.status == 200
         html = r.read().decode()
         assert f'property="og:title" content="{w6f_words}' in html
-        assert "/og.svg?q=" in html
+        assert "/og.png?q=" in html
+        assert 'property="og:image:type" content="image/png"' in html
         assert 'name="twitter:card" content="summary_large_image"' in html
 
-    print("PASS: HTTP API, /og.svg, and dynamic OG meta tags verified")
+    print("PASS: HTTP API, /og.svg, 1200x630 /og.png, and dynamic OG meta tags verified")
     return w6f_words
 
 
@@ -80,25 +94,37 @@ def run_browser_smoke(sample_words):
             page.get_by_role("tab", name=tab_name).click()
             assert page.get_by_role("tab", name=tab_name).get_attribute("aria-selected") == "true"
 
+        # Toggle Community Map Pins button on desktop rail
+        pins_btn = page.get_by_role("button", name="Toggle community funny pins on map")
+        pins_btn.click()
+        assert pins_btn.get_attribute("aria-pressed") == "true"
+        pins_btn.click()
+        assert pins_btn.get_attribute("aria-pressed") == "false"
+
         # Open Share & Portable Card dialog and switch tabs
         page.get_by_role("button", name="Share PNG card or QR code").click()
         page.get_by_role("heading", name="Share & Portable Card").wait_for()
         page.get_by_role("tab", name="Offline QR & Print").click()
         page.get_by_role("button", name="Done").click()
 
-        # Open Hall of Funny Spots dialog & verify showcase + bookmarks tab
+        # Open Hall of Funny Spots -> jump into Phrase Finder -> spin & fly
         page.get_by_role("button", name="Hall").click()
         page.get_by_role("heading", name="Hall of Funny Spots").wait_for()
         assert page.get_by_text("Curated Atlas Showcase").is_visible()
-        page.get_by_role("tab", name="My Saved Spots").click()
-        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Find a Phrase").click()
+        page.get_by_role("heading", name="Where on Earth Is This Phrase?").wait_for()
+        page.get_by_role("tab", name="3w Roast (150³ combos)").click()
+        page.get_by_role("button", name="Spin Random Valid Phrase").click()
+        page.get_by_role("button", name="Fly to This Spot").click()
+        page.get_by_text("Phrase:").wait_for()
 
-        # Open More drawer -> API Docs -> Try live
+        # Open More drawer -> API Docs -> test /og.png live
         page.get_by_role("button", name="Show more actions").click()
         page.get_by_role("button", name="API Docs & Spec").click()
         page.get_by_role("heading", name="Open Spec & HTTP API").wait_for()
+        page.get_by_role("tab", name="/og.png").click()
         page.get_by_role("button", name="Try live").click()
-        page.get_by_text("HTTP 200").wait_for(timeout=5000)
+        page.get_by_text("1200×630 image/png").wait_for(timeout=5000)
         page.keyboard.press("Escape")
 
         # Deep-link query param loads exact shared pin

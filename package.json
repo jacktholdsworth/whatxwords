@@ -36,6 +36,7 @@
     "test": "python3 tests/test_whatfive.py"
   },
   "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@vis.gl/react-google-maps": "^1.5.2",
     "express": "^4.21.2",
     "firebase": "^13.5.1",

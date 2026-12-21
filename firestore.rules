@@ -1,26 +1,26 @@
 rules_version = '2';
 
 // Assumed Data Model:
-//   Collection funnySpots (ID: auto-generated) ->
+//   Collection funnySpots (ID: deterministic '<profile>_<plusCode>' or auto-generated) ->
 //     ownerId: string (required, immutable, <= 128),
 //     authorName: string (required, immutable, 1..60, non-PII display handle),
 //     profile: string (required, immutable, 'w6f' | 'w3f'),
-//     words: string (required, immutable, 5..120, lowercase dot-separated),
+//     words: string (required, immutable, 5..120, 6 words for w6f or 3 words for w3f),
 //     label: string (required, mutable by owner, <= 80),
 //     lat: number (required, immutable, -90..90),
 //     lng: number (required, immutable, -180..180),
-//     plusCode: string (required, immutable, 8..16),
+//     plusCode: string (required, immutable, strict 8+2/3 Open Location Code),
 //     upvotedBy: list<string> (required, deduplicated peer UIDs, <= 500, [] on create),
 //     upvoteCount: int (required, >= 0, == upvotedBy.size(), 0 on create),
 //     createdAt: timestamp (required, immutable, == request.time on create)
 //   Collection bookmarks (ID: auto-generated) ->
 //     ownerId: string (required, immutable, <= 128),
 //     profile: string (required, immutable, 'w6f' | 'w3f' | 'w5' | 'w5s' | 'w2g'),
-//     words: string (required, immutable, 3..120, lowercase dot-separated),
+//     words: string (required, immutable, 3..120, profile-matched word count),
 //     label: string (required, mutable by owner, <= 80),
 //     lat: number (required, immutable, -90..90),
 //     lng: number (required, immutable, -180..180),
-//     plusCode: string (required, immutable, 8..16),
+//     plusCode: string (required, immutable, strict 8+2/3 Open Location Code),
 //     createdAt: timestamp (required, immutable, == request.time on create)
 //
 // Access Matrix:
@@ -53,6 +53,25 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
+    function isValidPlusCode(code) {
+      return code is string
+        && code.size() >= 11
+        && code.size() <= 12
+        && code.matches('^[23456789CFGHJMPQRVWX]{8}[+][23456789CFGHJMPQRVWX]{2,3}$');
+    }
+
+    function isValidProfileWords(profile, words) {
+      return words is string
+        && words.size() >= 3
+        && words.size() <= 120
+        && (
+          (profile == 'w6f' && words.matches('^[a-z]+([.][a-z]+){5}$'))
+          || (profile == 'w3f' && words.matches('^[a-z]+([.][a-z]+){2}$'))
+          || ((profile == 'w5' || profile == 'w5s') && words.matches('^[a-z]+([.][a-z]+){4}$'))
+          || (profile == 'w2g' && words.matches('^[a-z]+[.][a-z]+$'))
+        );
+    }
+
     function isValidFunnySpot(data) {
       return hasRequiredFields(data, [
           'ownerId', 'authorName', 'profile', 'words', 'label',
@@ -70,10 +89,7 @@ service cloud.firestore {
         && data.authorName.size() <= 60
         && data.profile is string
         && data.profile in ['w6f', 'w3f']
-        && data.words is string
-        && data.words.size() >= 5
-        && data.words.size() <= 120
-        && data.words.matches('^[a-z]+([.][a-z]+){2,5}$')
+        && isValidProfileWords(data.profile, data.words)
         && data.label is string
         && data.label.size() <= 80
         && data.lat is number
@@ -82,10 +98,7 @@ service cloud.firestore {
         && data.lng is number
         && data.lng >= -180
         && data.lng <= 180
-        && data.plusCode is string
-        && data.plusCode.size() >= 8
-        && data.plusCode.size() <= 16
-        && data.plusCode.matches('^[23456789CFGHJMPQRVWX+]+$')
+        && isValidPlusCode(data.plusCode)
         && data.upvotedBy is list
         && data.upvotedBy.size() <= 500
         && data.upvotedBy.toSet().size() == data.upvotedBy.size()
@@ -133,10 +146,7 @@ service cloud.firestore {
         && data.ownerId.size() <= 128
         && data.profile is string
         && data.profile in ['w6f', 'w3f', 'w5', 'w5s', 'w2g']
-        && data.words is string
-        && data.words.size() >= 3
-        && data.words.size() <= 120
-        && data.words.matches('^[a-z]+([.][a-z]+){1,5}$')
+        && isValidProfileWords(data.profile, data.words)
         && data.label is string
         && data.label.size() <= 80
         && data.lat is number
@@ -145,10 +155,7 @@ service cloud.firestore {
         && data.lng is number
         && data.lng >= -180
         && data.lng <= 180
-        && data.plusCode is string
-        && data.plusCode.size() >= 8
-        && data.plusCode.size() <= 16
-        && data.plusCode.matches('^[23456789CFGHJMPQRVWX+]+$')
+        && isValidPlusCode(data.plusCode)
         && data.createdAt is timestamp;
     }
 
